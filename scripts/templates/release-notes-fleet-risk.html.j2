@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OCP {{ version }} Release Notes Fleet Risk Analysis</title>
+    <style>
+        :root {
+            --bg-primary: #0f172a;
+            --bg-card: #1e293b;
+            --bg-inner: #182235;
+            --bg-code: #0f172a;
+            --border: #334155;
+            --border-hover: #475569;
+            --text-primary: #f8fafc;
+            --text-secondary: #e2e8f0;
+            --text-muted: #94a3b8;
+            --text-mono: #cbd5e1;
+            --accent: #3b82f6;
+            --green: #34d399; --green-bg: #065f46; --green-border: #059669;
+            --yellow: #fbbf24; --yellow-bg: #78350f; --yellow-border: #d97706;
+            --orange: #fb923c; --orange-bg: #7c2d12; --orange-border: #ea580c;
+            --red: #f87171; --red-bg: #7f1d1d; --red-border: #dc2626;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+            line-height: 1.6;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+        }
+        .container {
+            background: var(--bg-card);
+            padding: 32px;
+            border-radius: 12px;
+            box-shadow: 0 10px 25px -5px rgba(0,0,0,.3);
+            border: 1px solid var(--border);
+        }
+
+        /* ── Header ── */
+        .report-header { margin-bottom: 28px; }
+        .report-header h1 { font-size: 1.6em; font-weight: 700; margin-bottom: 4px; }
+        .report-header .subtitle { color: var(--text-muted); font-size: .92em; }
+        h2 {
+            color: var(--text-secondary);
+            margin: 28px 0 14px;
+            font-size: 1.15em;
+            font-weight: 600;
+            border-bottom: 2px solid var(--border);
+            padding-bottom: 8px;
+        }
+
+        /* ── Incident Reference ── */
+        .incident-ref {
+            background: var(--red-bg);
+            border: 1px solid var(--red-border);
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+            font-size: .9em;
+        }
+        .incident-ref strong { color: var(--red); }
+
+        /* ── Stats ── */
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+            gap: 12px;
+            margin-bottom: 28px;
+        }
+        .stat {
+            text-align: center;
+            padding: 14px;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: var(--bg-inner);
+        }
+        .stat-num { font-size: 1.8em; font-weight: 800; line-height: 1.2; }
+        .stat-lbl {
+            font-size: .76em;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: .05em;
+        }
+
+        /* ── Fleet Info ── */
+        .fleet-info {
+            background: var(--bg-inner);
+            border: 1px solid var(--border);
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 28px;
+        }
+        .fleet-info h2 { margin-top: 0; }
+        .fleet-info p { margin: 8px 0; color: var(--text-mono); }
+        .fleet-topology { margin-left: 20px; font-size: .9em; }
+        .fleet-topology p { margin: 4px 0; }
+
+        /* ── Error Box ── */
+        .error-box {
+            background: var(--red-bg);
+            border: 1px solid var(--red-border);
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 28px;
+        }
+        .error-box strong { color: var(--red); }
+        .error-box p { margin-top: 10px; color: var(--text-secondary); }
+
+        /* ── Findings ── */
+        .finding {
+            background: var(--bg-inner);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            margin-bottom: 14px;
+            overflow: hidden;
+            transition: border-color .2s;
+        }
+        .finding:hover { border-color: var(--border-hover); }
+        .finding.high { border-left: 4px solid var(--red); }
+        .finding.medium { border-left: 4px solid var(--orange); }
+        .finding.low { border-left: 4px solid var(--yellow); }
+
+        .finding-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: start;
+            padding: 20px;
+            gap: 15px;
+        }
+        .finding-title {
+            font-size: 1.1em;
+            font-weight: 600;
+            color: var(--text-secondary);
+            flex: 1;
+        }
+        .severity-badge {
+            padding: 4px 12px;
+            border-radius: 9999px;
+            font-size: .78em;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: .04em;
+            white-space: nowrap;
+        }
+        .severity-badge.high { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-border); }
+        .severity-badge.medium { background: var(--orange-bg); color: var(--orange); border: 1px solid var(--orange-border); }
+        .severity-badge.low { background: var(--yellow-bg); color: var(--yellow); border: 1px solid var(--yellow-border); }
+
+        .finding-body { padding: 0 20px 20px; }
+
+        .finding-meta {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 15px;
+            font-size: .88em;
+            color: var(--text-muted);
+            flex-wrap: wrap;
+        }
+        .finding-meta span { display: flex; align-items: center; gap: 5px; }
+
+        .tags {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin: 10px 0;
+        }
+        .tag {
+            background: rgba(59, 130, 246, 0.1);
+            color: var(--accent);
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: .82em;
+            border: 1px solid rgba(59, 130, 246, 0.2);
+        }
+
+        .quote {
+            background: var(--bg-code);
+            border-left: 3px solid var(--accent);
+            padding: 12px 16px;
+            margin: 15px 0;
+            font-style: italic;
+            color: var(--text-mono);
+            font-size: .88em;
+            border-radius: 4px;
+        }
+        .quote-source {
+            margin-top: 8px;
+            font-size: .82em;
+            font-style: normal;
+            color: var(--text-muted);
+        }
+        .quote-source a {
+            color: var(--accent);
+            text-decoration: none;
+        }
+        .quote-source a:hover { text-decoration: underline; }
+
+        .explanation {
+            margin: 15px 0;
+            line-height: 1.6;
+            color: var(--text-mono);
+            font-size: .9em;
+        }
+
+        .action {
+            background: var(--bg-code);
+            border: 1px solid var(--border);
+            padding: 12px 16px;
+            border-radius: 6px;
+            margin-top: 15px;
+            font-size: .88em;
+        }
+        .action strong { color: var(--accent); }
+
+        /* ── No Findings ── */
+        .no-findings {
+            background: var(--green-bg);
+            border: 1px solid var(--green-border);
+            padding: 30px;
+            border-radius: 8px;
+            text-align: center;
+            color: var(--green);
+            font-size: 1.1em;
+        }
+
+        /* ── Misc ── */
+        a { color: var(--accent); text-decoration: none; }
+        a:hover { text-decoration: underline; }
+
+        .footer {
+            margin-top: 36px;
+            padding-top: 14px;
+            border-top: 1px solid var(--border);
+            text-align: center;
+            color: #64748b;
+            font-size: .8em;
+        }
+        .footer p { margin: 5px 0; }
+    </style>
+</head>
+<body>
+<div class="container">
+
+    <!-- ═══════════ HEADER ═══════════ -->
+    <div class="report-header">
+        <h1>OCP {{ version }} Release Notes Fleet Risk Analysis</h1>
+        <p class="subtitle">AI-powered analysis for ROSA/OSD fleet impact • Generated: {{ timestamp }}</p>
+    </div>
+
+
+    <!-- ═══════════ STATS ═══════════ -->
+    <div class="stats">
+        <div class="stat">
+            <div class="stat-num" style="color:var(--accent);">{{ findings.metadata.total_findings or 0 }}</div>
+            <div class="stat-lbl">Total Findings</div>
+        </div>
+        <div class="stat">
+            <div class="stat-num" style="color:var(--red);">{{ findings.metadata.high_severity or 0 }}</div>
+            <div class="stat-lbl">High Severity</div>
+        </div>
+        <div class="stat">
+            <div class="stat-num" style="color:var(--orange);">{{ findings.metadata.medium_severity or 0 }}</div>
+            <div class="stat-lbl">Medium Severity</div>
+        </div>
+        <div class="stat">
+            <div class="stat-num" style="color:var(--yellow);">{{ findings.metadata.low_severity or 0 }}</div>
+            <div class="stat-lbl">Low Severity</div>
+        </div>
+    </div>
+
+    <div class="fleet-info">
+        <h2>Fleet Context</h2>
+        <p><strong>Versions in production:</strong> {{ fleet_data.versions | join(', ') }}</p>
+        {% if fleet_data.by_topology %}
+        <p><strong>By topology:</strong></p>
+        <div class="fleet-topology">
+            {% for topology, versions in fleet_data.by_topology.items() %}
+                {% if versions %}
+                <p><strong>{{ topology }}:</strong> {{ versions | join(', ') }}</p>
+                {% endif %}
+            {% endfor %}
+        </div>
+        {% endif %}
+        <p><strong>EOL versions:</strong> {{ fleet_data.eol_versions | join(', ') or 'None' }}</p>
+        <p><strong>Total clusters:</strong> {{ fleet_data.cluster_count }}</p>
+        <p><strong>Data source:</strong> {{ fleet_data.source }}</p>
+        {% if fleet_data.note %}
+        <p style="color: #dd6b20;"><em>Note: {{ fleet_data.note }}</em></p>
+        {% endif %}
+    </div>
+
+    {% if findings.error %}
+    <div class="error-box">
+        <strong>❌ Analysis Error:</strong> {{ findings.error }}
+        <p style="margin-top: 10px;">The AI analysis could not complete. This may be due to missing ANTHROPIC_API_KEY or API connectivity issues.</p>
+    </div>
+    {% endif %}
+
+    <h2>Findings ({{ findings.findings | length }})</h2>
+
+    {% if findings.findings %}
+        {% for finding in (findings.findings | selectattr('severity', 'equalto', 'high') | list)
+                        + (findings.findings | selectattr('severity', 'equalto', 'medium') | list)
+                        + (findings.findings | selectattr('severity', 'equalto', 'low') | list) %}
+        <div class="finding {{ finding.severity }}">
+            <div class="finding-header">
+                <div class="finding-title">{{ finding.title }}</div>
+                <span class="severity-badge {{ finding.severity }}">{{ finding.severity }}</span>
+            </div>
+
+            <div class="finding-body">
+                <div class="finding-meta">
+                    <span>📋 <strong>Type:</strong> {{ finding.risk_type }}</span>
+                    <span>🔧 <strong>Action:</strong> {{ finding.recommended_action }}</span>
+                </div>
+
+                <div class="tags">
+                    <span class="tag">📍 {{ finding.topologies | join(', ') }}</span>
+                    <span class="tag">📅 Affects: {{ finding.affected_versions | join(', ') }}</span>
+                </div>
+
+                <div class="quote">
+                    "{{ finding.source_quote }}"
+                    <div class="quote-source">
+                        📖 Source: <a href="{{ finding.source_url }}" target="_blank">{{ finding.source_section }}</a>
+                    </div>
+                </div>
+
+                <div class="explanation">
+                    {{ finding.explanation }}
+                </div>
+
+                <div class="action">
+                    <strong>Recommended Action ({{ finding.recommended_action }}):</strong>
+                    {% if finding.recommended_action == 'ack' %}
+                        Create OCP admin-ack file in managed-cluster-config to acknowledge this change.
+                    {% elif finding.recommended_action == 'mcc-change' %}
+                        Update managed-cluster-config to avoid conflict with new default resources.
+                    {% elif finding.recommended_action == 'sop' %}
+                        Update SOP/runbook documentation to include this change.
+                    {% elif finding.recommended_action == 'fleet-comms' %}
+                        Notify fleet-wide - all clusters may be affected by this change.
+                    {% else %}
+                        Informational only - no immediate action required.
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    {% else %}
+        <div class="no-findings">
+            ✅ No fleet risks detected in OCP {{ version }} release notes
+        </div>
+    {% endif %}
+
+    <!-- ═══════════ FOOTER ═══════════ -->
+    <div class="footer">
+        <p><strong>Generated by ROSA Gap Analysis - Release Notes Fleet Risk Tool</strong></p>
+        <p>Related: ROSAENG-66061, itn-2026-00265, ROSAENG-65962 (AI-accelerated MC upgrade review)</p>
+        <p>Report type: {{ type }} | Version: {{ version }} | Timestamp: {{ timestamp }}</p>
+    </div>
+
+</div>
+</body>
+</html>
