@@ -98,10 +98,39 @@ def test_latest_ga_orders_minors_numerically_not_lexically(monkeypatch):
 
 
 def test_latest_ga_treats_a_payload_without_release_attrs_as_ocp(monkeypatch):
-    """An older Sippy has no release_attrs; the numeric guard alone decides,
-    exactly as before this filter existed."""
+    """An older Sippy has no release_attrs; the major.minor guard alone
+    decides, exactly as before this filter existed."""
     _use_releases(monkeypatch, {"ga_dates": {"4.19": "d", "5.0": "d"}})
     assert openshift_releases.get_latest_ga_version() == "5.0"
+
+
+def test_latest_ga_ignores_a_three_component_key(monkeypatch, capsys):
+    """A z-stream-shaped key is dotted digits, so it parses and sorts — and
+    would then win `last` over the minor it belongs to, handing every caller a
+    version it cannot use. Only major.minor is selected, and the key that was
+    passed over is named rather than dropped in silence."""
+    _use_releases(monkeypatch, {
+        "ga_dates": {"4.21": "d", "4.21.3": "d"},
+        "release_attrs": {"4.21": {"product": "OCP"}, "4.21.3": {"product": "OCP"}},
+    })
+    assert openshift_releases.get_latest_ga_version() == "4.21"
+
+    line = _ignored_key_line(capsys.readouterr().err)
+    assert "Ignored 1 of 2 ga_dates key(s) as non-OCP; 1 name(s) shown" in line
+    assert _sample_names(line) == ["4.21.3"]
+
+
+@pytest.mark.parametrize("key", ["4.21.3", "4", "4.21.", "4.21.3.1", "4.21\n"])
+def test_latest_ga_fails_when_no_major_minor_key_remains(monkeypatch, capsys, key):
+    """Off-shape keys are a safe failure, never a parse error and never a
+    version: resolution stops with the same loud exit as a payload holding no
+    OCP release at all. "4.21\\n" is the near-miss a `$`-anchored regex would
+    have let through to int()."""
+    _use_releases(monkeypatch, {"ga_dates": {key: "d"}})
+    with pytest.raises(SystemExit) as exc:
+        openshift_releases.get_latest_ga_version()
+    assert exc.value.code == 1
+    assert "No GA OCP versions found" in capsys.readouterr().err
 
 
 def test_latest_ga_fails_when_no_ocp_release_has_ga(monkeypatch, capsys):
@@ -118,7 +147,7 @@ def test_latest_ga_fails_when_no_ocp_release_has_ga(monkeypatch, capsys):
     ({}, []),
     ({"ga_dates": {}}, []),
     ({"ga_dates": {"logging-6.6": "d"}}, []),
-    # release_attrs of the wrong type falls back to the numeric guard...
+    # release_attrs of the wrong type falls back to the major.minor guard...
     ({"ga_dates": {"4.19": "d"}, "release_attrs": "not-a-mapping"}, ["4.19"]),
     # ...and so does a single entry that is not an object.
     ({"ga_dates": {"4.19": "d"}, "release_attrs": {"4.19": "not-a-mapping"}}, ["4.19"]),
@@ -129,6 +158,13 @@ def test_latest_ga_fails_when_no_ocp_release_has_ga(monkeypatch, capsys):
     ({"ga_dates": {"4.19": "d"}, "release_attrs": {"4.19": {"product": False}}}, []),
     # Degenerate keys are skipped, never fed to int().
     ({"ga_dates": {"4.19": "d", "": "d", "4.": "d", "4.x": "d"}}, ["4.19"]),
+    # Dotted digits that are not major.minor are skipped as well: they parse,
+    # so only the component count stops them sorting in beside the minors.
+    ({"ga_dates": {"4.19": "d", "4.19.3": "d", "4": "d", "4.19.3.1": "d"}}, ["4.19"]),
+    ({"ga_dates": {"4.19.3": "d"}}, []),
+    # A trailing newline is the near-miss a `$`-anchored regex would accept;
+    # the digit test rejects it, here as in jq.
+    ({"ga_dates": {"4.19\n": "d"}}, []),
     # Non-ASCII digits are skipped too. str.isdigit() accepts them, and int()
     # accepts fullwidth ones while raising on a superscript, so without the
     # ASCII test this both diverges from jq's 48-57 check and can raise.
@@ -141,7 +177,8 @@ def test_latest_ga_fails_when_no_ocp_release_has_ga(monkeypatch, capsys):
 ])
 def test_ocp_ga_versions_handles_an_unexpected_payload(payload, expected):
     """Selection must neither raise nor invent a version, whatever the payload:
-    every key that reaches int() has been proved to be dotted digits first."""
+    every key that reaches int() has been proved to be exactly two runs of
+    ASCII digits first."""
     assert openshift_releases._ocp_ga_versions(payload) == expected
 
 

@@ -643,12 +643,15 @@ def test_ga_version_obeys_a_product_that_is_present_but_falsy():
 
 
 @pytest.mark.parametrize("extra_keys", [
-    # "" survives `split(".") | all(...)` vacuously, so the empty split result
-    # has to be rejected explicitly.
+    # "" survives `split(".") | all(...)` vacuously, so requiring exactly two
+    # components is what rejects it.
     ["", "4.", "4.x"],
     # Non-ASCII digits: jq's explode/48-57 test rejects these, and the Python
     # twin needs an isascii() guard to agree. Pinned on both sides.
     ["４.１９", "4.1²"],
+    # Dotted digits that are not major.minor. These parse, so only the
+    # component count stops them sorting in beside the minors.
+    ["4.19.3", "4", "4.19.3.1"],
 ])
 def test_ga_version_skips_degenerate_keys(extra_keys):
     """Mirrors the Python suite's unexpected-payload table."""
@@ -657,6 +660,36 @@ def test_ga_version_skips_degenerate_keys(extra_keys):
     rc, out, err = run_with_stubbed_curl(json.dumps({"ga_dates": ga_dates}))
     assert rc == 0, err
     assert out == "GA=4.19"
+
+
+def test_ga_version_ignores_a_three_component_key():
+    """A z-stream-shaped key is dotted digits, so it parses and sorts — and
+    `last` would then prefer it over the minor it belongs to, handing every
+    caller a version it cannot use. Only major.minor is selected."""
+    body = json.dumps({
+        "ga_dates": {"4.21": "d", "4.21.3": "d"},
+        "release_attrs": {"4.21": {"product": "OCP"}, "4.21.3": {"product": "OCP"}},
+    })
+    rc, out, err = run_with_stubbed_curl(body)
+    assert rc == 0, err
+    assert out == "GA=4.21"
+    # Passed over, not dropped in silence.
+    line = _ignored_key_line(err)
+    assert "Ignored 1 of 2 ga_dates key(s) as non-OCP; 1 name(s) shown" in line
+    assert _sample_names(line) == ["4.21.3"]
+
+
+@pytest.mark.parametrize("key", ["4.21.3", "4", "4.21.", "4.21.3.1", "4.21\n"])
+def test_ga_version_fails_when_no_major_minor_key_remains(key):
+    """Off-shape keys are a safe failure, never a tonumber abort and never a
+    version: resolution stops with the same loud classification as a payload
+    holding no OCP release at all. "4.21\\n" is the near-miss a `$`-anchored
+    regex would have let through."""
+    rc, out, err = run_with_stubbed_curl(json.dumps({"ga_dates": {key: "d"}}))
+    assert rc == 0, err
+    assert out == "RC=1"
+    assert "none of them a GA'd OCP version" in err
+    assert "jq:" not in err, "an off-shape key must never reach tonumber"
 
 
 # --- get_latest_ga_version: the ignored-key diagnostic ----------------------
@@ -1198,6 +1231,12 @@ _DIAGNOSTIC_PARITY_PAYLOADS = {
         {"ga_dates": {"4.19": "d", "": "d", "4.": "d", "4.x": "d"}},
         ["?", "4.", "4.x"],
     ),
+    # Dotted digits of the wrong length: both copies must pass them over, and
+    # must say so in the same words.
+    "off-shape-dotted-digits": (
+        {"ga_dates": {"4.19": "d", "4": "d", "4.19.3": "d", "4.19.3.1": "d"}},
+        ["4", "4.19.3", "4.19.3.1"],
+    ),
     # The builtin echo would swallow these, leaving a count with no name.
     "flag-shaped-keys": ({"ga_dates": {"4.19": "d", "-e": "d", "-n": "d"}}, ["-e", "-n"]),
     # Fullwidth digits are dropped by both charset filters; the ASCII dot
@@ -1296,6 +1335,13 @@ _README_PARITY_PAYLOADS = {
     "unusable-release-attrs": {"ga_dates": {"4.19": "d"}, "release_attrs": "nope"},
     "unusable-entry": {"ga_dates": {"4.19": "d"}, "release_attrs": {"4.19": "nope"}},
     "degenerate-keys": {"ga_dates": {"4.19": "d", "": "d", "4.": "d", "4.x": "d"}},
+    # Dotted digits of the wrong length parse, so a `[.][0-9]+)*` key test
+    # accepts them and `last` then returns 4.19.3 where the resolver returns
+    # 4.19. The snippet has to require exactly major.minor, as the resolvers do.
+    "three-component-key": {"ga_dates": {"4.19": "d", "4.19.3": "d"}},
+    "single-component-key": {"ga_dates": {"4.19": "d", "4": "d"}},
+    # Nothing usable at all: both must yield null rather than a version.
+    "only-off-shape-keys": {"ga_dates": {"4.19.3": "d", "4": "d"}},
     # jq's regex engine lets `$` match before a trailing newline, so a `$`
     # anchored key test accepts "4.19\n" -- which the resolvers' digit checks
     # reject -- and the command then dies in tonumber ("19\n"). The clean key

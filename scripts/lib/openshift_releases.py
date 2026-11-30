@@ -140,14 +140,28 @@ def is_ga_minor_version(minor_version, ga_dates=None):
     return minor_version in ga_dates
 
 
-def _is_numeric_version(key):
-    """True for a dot-separated, ASCII-digits-only version key such as "4.21".
+def _is_major_minor_version(key):
+    """True for an ASCII-digits-only "major.minor" key such as "4.21".
+
+    Exactly two components, because that is the only shape this repository
+    resolves against: every caller of get_latest_ga_version() compares an OCP
+    MINOR. A dotted-digit key of any other length — "4", "4.21.3", the
+    z-stream shape Sippy could start publishing here — parses happily and then
+    sorts into the same list as the minors, so the newest entry could be
+    something no caller can use. Requiring the shape outright keeps the
+    selector total: an off-shape key is ignored and named by the diagnostic,
+    never silently resolved. It also disposes of "" and "4." by construction.
 
     isdigit() alone also accepts characters int() rejects (superscripts, for
     one), so the ASCII test is what makes the int() below total.
+
+    (mirrors _major_minor_version in openshift-releases.sh)
     """
-    return isinstance(key, str) and all(
-        part.isascii() and part.isdigit() for part in key.split('.')
+    if not isinstance(key, str):
+        return False
+    parts = key.split('.')
+    return len(parts) == 2 and all(
+        part.isascii() and part.isdigit() for part in parts
     )
 
 
@@ -166,15 +180,17 @@ def _partition_ga_dates(payload):
     entry this repository never wanted.
 
     release_attrs names the product of each release, so selection is by
-    product rather than by guessing from the key. The numeric-shape test is
-    kept as the parse guard it always was — a key only reaches int() once it
-    is known to be dot-separated digits — and is applied first, so a
-    non-version key never reaches the attribute lookup either.
+    product rather than by guessing from the key. The shape test is kept as
+    the parse guard it always was — a key only reaches int() once it is known
+    to be exactly two dot-separated runs of ASCII digits — and is applied
+    first, so a key of any other shape never reaches the attribute lookup
+    either.
 
     A release missing from release_attrs, or carrying no product, is treated
     as OCP: an older Sippy without the field then behaves exactly as before,
-    with the numeric guard alone deciding. Only an absent product is defaulted;
-    a product that is present and not "OCP" is dropped whatever its type.
+    with the major.minor guard alone deciding. Only an absent product is
+    defaulted; a product that is present and not "OCP" is dropped whatever its
+    type.
 
     Anything that is not a mapping is ignored rather than iterated: a string
     ga_dates would otherwise iterate its characters and offer "9" as a version.
@@ -194,7 +210,7 @@ def _partition_ga_dates(payload):
     versions = []
     ignored = []
     for key in ga_dates:
-        if not _is_numeric_version(key):
+        if not _is_major_minor_version(key):
             ignored.append(key)
             continue
         attr = attrs.get(key)

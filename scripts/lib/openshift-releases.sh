@@ -35,18 +35,30 @@ readonly _DIAGNOSTIC_SAMPLE_CHARS=100
 # it (mirrors is_prerelease_version() in openshift_releases.py).
 readonly _JQ_NOT_PRERELEASE='((contains("-rc.") or contains("-ec.")) | not)'
 
-# The numeric-key test, shared by every jq program below that reads .ga_dates.
-# It is the guard that stands between an arbitrary key and tonumber, so the two
-# programs must apply exactly the same one; defining it once is what guarantees
-# that. Digits are checked with explode rather than test() so the program needs
-# no regex-enabled jq build. The split result must be non-empty: "" | split(".")
-# is [], and `all` over [] is vacuously true, which would let an empty key
-# through.
-# (mirrors _is_numeric_version() in openshift_releases.py)
+# The major.minor key test, shared by every jq program below that reads
+# .ga_dates. It is the guard that stands between an arbitrary key and tonumber,
+# so the two programs must apply exactly the same one; defining it once is what
+# guarantees that. Digits are checked with explode rather than test() so the
+# program needs no regex-enabled jq build.
+#
+# Exactly two components, because that is the only shape this repository
+# resolves against: every caller of get_latest_ga_version() compares an OCP
+# MINOR (extract_minor_version() hands back "4.21", the feature-gates API takes
+# "4.21", gap-all.sh prints a minor). A dotted-digit key of any other length —
+# "4", "4.21.3", the z-stream shape Sippy could start publishing here — parses
+# happily and then sorts into the same list as the minors, so `last` could
+# return something no caller can use. Requiring the shape outright keeps the
+# selector total: an off-shape key is ignored and named by the diagnostic,
+# never silently resolved.
+#
+# Pinning the length also disposes of the degenerate cases by construction:
+# "" | split(".") is [], and `all` over [] is vacuously true, so an empty key
+# would otherwise pass; "4." splits to ["4", ""], which _digits_only rejects.
+# (mirrors _is_major_minor_version() in openshift_releases.py)
 readonly _JQ_VERSION_DEFS='
 def _digits_only: length > 0 and (explode | all(. >= 48 and . <= 57));
-def _numeric_version:
-    type == "string" and (split(".") | length > 0 and all(_digits_only));
+def _major_minor_version:
+    type == "string" and (split(".") | length == 2 and all(_digits_only));
 '
 
 # jq program yielding the OCP releases of .ga_dates as an array, oldest first.
@@ -60,25 +72,25 @@ def _numeric_version:
 # never wanted.
 #
 # .release_attrs names the product of each release, so selection is by product
-# rather than by guessing from the key. The numeric-shape test is kept as the
-# parse guard it always was — a key only reaches tonumber once it is known to
-# be dot-separated digits — and is applied first, so a non-version key never
-# reaches the attribute lookup either.
+# rather than by guessing from the key. The shape test is kept as the parse
+# guard it always was — a key only reaches tonumber once it is known to be
+# exactly two dot-separated runs of ASCII digits — and is applied first, so a
+# key of any other shape never reaches the attribute lookup either.
 #
 # A release missing from .release_attrs, or carrying no product, is treated as
 # OCP: an older Sippy without the field then behaves exactly as before, with
-# the numeric guard alone deciding. Only an absent product is defaulted — a
+# the major.minor guard alone deciding. Only an absent product is defaulted — a
 # product that is present and not "OCP" is dropped whatever its JSON type, so
 # `false` is not quietly read as "unset" the way `//` would read it.
 #
-# The numeric-shape test comes from _JQ_VERSION_DEFS, so this program and the
+# The shape test comes from _JQ_VERSION_DEFS, so this program and the
 # ignored-key report below can never disagree about what a version key is.
 #
 # (mirrors _ocp_ga_versions() in openshift_releases.py — keep the two in step)
 readonly _JQ_OCP_GA_VERSIONS="${_JQ_VERSION_DEFS}"'
 ((.release_attrs | objects) // {}) as $attrs
 | (.ga_dates | objects | keys)
-| map(select(_numeric_version))
+| map(select(_major_minor_version))
 | map(select(
       (($attrs[.] | objects) // {} | .product) as $product
       | $product == null or $product == "OCP"))
@@ -96,9 +108,9 @@ readonly _JQ_OCP_GA_VERSIONS="${_JQ_VERSION_DEFS}"'
 # report a key the selector dropped for being unreadable and a key it kept
 # identically, and the two programs sit in the same file so they are reviewed
 # together. The predicate below is the exact negation of the one above: a key
-# is ignored when it is not a numeric version, or when release_attrs names a
-# product other than OCP for it. The numeric-shape test itself is shared
-# through _JQ_VERSION_DEFS, so the one part that must never drift cannot.
+# is ignored when it is not a major.minor version, or when release_attrs names
+# a product other than OCP for it. The shape test itself is shared through
+# _JQ_VERSION_DEFS, so the one part that must never drift cannot.
 #
 # Everything is read through `objects`, so a payload with no .ga_dates, a
 # .ga_dates of the wrong type, or a non-object root yields "0 0" and no names
@@ -123,7 +135,7 @@ def _safe_name:
 | (($root.release_attrs | objects) // {}) as $attrs
 | (($root.ga_dates | objects) // {} | keys) as $keys
 | ($keys | map(select(
-      (_numeric_version | not)
+      (_major_minor_version | not)
       or ((($attrs[.] | objects) // {} | .product) as $product
           | $product != null and $product != "OCP")))) as $ignored
 | ($keys | length), ($ignored | length), ($ignored | .[0:$n] | map(_safe_name)[])
