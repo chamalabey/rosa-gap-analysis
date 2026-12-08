@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OCP {{ version }} Release Notes Fleet Risk Analysis</title>
+    <title>OCP {{ version | e }} Release Notes Fleet Risk Analysis</title>
     <style>
         :root {
             --bg-primary: #0f172a;
@@ -247,8 +247,8 @@
 
     <!-- ═══════════ HEADER ═══════════ -->
     <div class="report-header">
-        <h1>OCP {{ version }} Release Notes Fleet Risk Analysis</h1>
-        <p class="subtitle">AI-powered analysis for ROSA/OSD fleet impact • Generated: {{ timestamp }}</p>
+        <h1>OCP {{ version | e }} Release Notes Fleet Risk Analysis</h1>
+        <p class="subtitle">AI-powered analysis for ROSA/OSD fleet impact • Generated: {{ timestamp | e }}{% if status %} • Status: {{ status | e }}{% endif %}</p>
     </div>
 
 
@@ -285,57 +285,57 @@
             {% endfor %}
         </div>
         {% endif %}
-        <p><strong>EOL versions:</strong> {{ fleet_data.eol_versions | join(', ') or 'None' }}</p>
+        <p><strong>EOL versions:</strong>
+        {% if fleet_data.eol_known %}{{ fleet_data.eol_versions | join(', ') or 'None' }}{% else %}unknown (clusterimagesets config unavailable){% endif %}</p>
         <p><strong>Total clusters:</strong> {{ fleet_data.cluster_count }}</p>
-        <p><strong>Data source:</strong> {{ fleet_data.source }}</p>
+        <p><strong>Data source:</strong> {{ fleet_data.source | e }}{% if fleet_data.api_url %} ({{ fleet_data.api_url | e }}){% endif %}</p>
         {% if fleet_data.note %}
-        <p style="color: #dd6b20;"><em>Note: {{ fleet_data.note }}</em></p>
+        <p style="color: #dd6b20;"><em>Note: {{ fleet_data.note | e }}</em></p>
         {% endif %}
     </div>
 
     {% if findings.error %}
     <div class="error-box">
-        <strong>❌ Analysis Error:</strong> {{ findings.error }}
-        <p style="margin-top: 10px;">The AI analysis could not complete. This may be due to missing ANTHROPIC_API_KEY or API connectivity issues.</p>
+        <strong>❌ Analysis Error:</strong> {{ findings.error | e }}
+        <p style="margin-top: 10px;">The analysis did not complete, so no fleet risk conclusion can be drawn. Verify Google Cloud Vertex AI access (GOOGLE_CLOUD_PROJECT and application-default credentials) and the OCM login, then re-run.</p>
     </div>
     {% endif %}
 
     <h2>Findings ({{ findings.findings | length }})</h2>
 
     {% if findings.findings %}
-        {% for finding in (findings.findings | selectattr('severity', 'equalto', 'high') | list)
-                        + (findings.findings | selectattr('severity', 'equalto', 'medium') | list)
-                        + (findings.findings | selectattr('severity', 'equalto', 'low') | list) %}
-        <div class="finding {{ finding.severity }}">
+        {% for finding in findings.findings %}
+        {% set sev = finding.severity if finding.severity in ['high', 'medium', 'low'] else '' %}
+        <div class="finding {{ sev }}">
             <div class="finding-header">
-                <div class="finding-title">{{ finding.title }}</div>
-                <span class="severity-badge {{ finding.severity }}">{{ finding.severity }}</span>
+                <div class="finding-title">{{ finding.title | e }}</div>
+                <span class="severity-badge {{ sev }}">{{ finding.severity | e or 'unknown' }}</span>
             </div>
 
             <div class="finding-body">
                 <div class="finding-meta">
-                    <span>📋 <strong>Type:</strong> {{ finding.risk_type }}</span>
-                    <span>🔧 <strong>Action:</strong> {{ finding.recommended_action }}</span>
+                    <span>📋 <strong>Type:</strong> {{ finding.risk_type | e }}</span>
+                    <span>🔧 <strong>Action:</strong> {{ finding.recommended_action | e }}</span>
                 </div>
 
                 <div class="tags">
-                    <span class="tag">📍 {{ finding.topologies | join(', ') }}</span>
-                    <span class="tag">📅 Affects: {{ finding.affected_versions | join(', ') }}</span>
+                    <span class="tag">📍 {{ finding.topologies | default([], true) | join(', ') | e }}</span>
+                    <span class="tag">📅 Affects: {{ finding.affected_versions | default([], true) | join(', ') | e }}</span>
                 </div>
 
                 <div class="quote">
-                    "{{ finding.source_quote }}"
+                    "{{ finding.source_quote | e }}"
                     <div class="quote-source">
-                        📖 Source: <a href="{{ finding.source_url }}" target="_blank">{{ finding.source_section }}</a>
+                        📖 Source: <a href="{{ finding.source_url | e }}" target="_blank" rel="noopener noreferrer">{{ finding.source_section | e or 'Release notes' }}</a>
                     </div>
                 </div>
 
                 <div class="explanation">
-                    {{ finding.explanation }}
+                    {{ finding.explanation | e }}
                 </div>
 
                 <div class="action">
-                    <strong>Recommended Action ({{ finding.recommended_action }}):</strong>
+                    <strong>Recommended Action ({{ finding.recommended_action | e }}):</strong>
                     {% if finding.recommended_action == 'ack' %}
                         Create OCP admin-ack file in managed-cluster-config to acknowledge this change.
                     {% elif finding.recommended_action == 'mcc-change' %}
@@ -351,9 +351,9 @@
             </div>
         </div>
         {% endfor %}
-    {% else %}
+    {% elif findings.analysis_completed and not findings.error %}
         <div class="no-findings">
-            ✅ No fleet risks detected in OCP {{ version }} release notes
+            ✅ No fleet risks detected in OCP {{ version | e }} release notes
         </div>
     {% endif %}
 
@@ -361,7 +361,7 @@
     <div class="footer">
         <p><strong>Generated by ROSA Gap Analysis - Release Notes Fleet Risk Tool</strong></p>
         <p>Related: ROSAENG-66061, itn-2026-00265, ROSAENG-65962 (AI-accelerated MC upgrade review)</p>
-        <p>Report type: {{ type }} | Version: {{ version }} | Timestamp: {{ timestamp }}</p>
+        <p>Report type: {{ type | e }} | Version: {{ version | e }} | Timestamp: {{ timestamp | e }}</p>
     </div>
 
 </div>
