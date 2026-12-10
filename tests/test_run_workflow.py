@@ -38,6 +38,7 @@ EXPECTED_CHECK_REFS = [
     "rosa-gap-analysis-e2e-validation",
     "rosa-gap-analysis-upgrade-e2e",
     "rosa-gap-analysis-release-notes",
+    "rosa-gap-analysis-account-roles",
     "rosa-gap-analysis-feature-gates",
 ]
 

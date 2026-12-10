@@ -36,6 +36,7 @@ The framework performs **14 validation checks** across all scripts:
 | **12** | Target E2E Validation and alert monitoring | Target-version rosa-e2e JUnit (`junit-rosa-e2e.xml`). HCP, Classic, and OSD GCP. OSD GCP skipped for 5.x. Missing JUnit is SKIP. Ordinary failed tests are reported as FAIL in the report (current e2e quality) and do not fail the job. **Alert monitoring is a hard gate: a present-and-failing `VerifyNoCriticalAlerts` fails the check (exit 1); absent → SKIP.** | Exit 1 on alert-monitoring FAIL; otherwise PASS/SKIP |
 | **13** | Upgrade Validation from Y-1 to Y with E2E Tests | Y-1 → Y upgrade path from rosa-e2e HCP, Classic, and OSD GCP upgrade periodics. Missing JUnit is SKIP. Failed post-upgrade e2e or unhealthy ClusterOperators FAIL. | Exit 1 on FAIL |
 | **14** | Release Notes Fleet Risk | Deterministic keyword scan of the target OCP release notes (docs.redhat.com) against a curated ROSA/OSD fleet-risk catalog (informational). Findings mapped to the live fleet (versions/topologies, per-minor cluster counts). Fetch/catalog failure is SKIP. | Always PASS (SKIP on fetch error) |
+| **15** | Account Role Permission Validation | Finds AWS IAM permissions a cluster's account/operator/instance roles would be missing when **upgrading** to the target. Compares the target version's `resources/sts/{minor}/` role policies (per role, wildcard-aware) along two axes: **cross-minor** vs the **supported versions that can upgrade to it** (Cincinnati upgrade graph; source versions labeled at z-stream granularity), and **z-stream** vs the target minor's earliest git revision (permissions z-streams added mid-minor). Each missing permission is annotated release-declared (target release CredentialsRequests) or policy-curated (installer/control-plane roles — still required). Any cross-minor or z-stream gap FAILs; policies not scaffolded / ref unreachable / no supported sources is SKIP. | Exit 1 on FAIL |
 
 See [Validation Checks](docs/validation-checks.md) for detailed information about each check.
 
@@ -218,6 +219,7 @@ gap-analysis/
 │   ├── gap-cluster-install.py # Cluster Install and Delete Validation
 │   ├── gap-e2e-validation.py # Target E2E Validation and alert monitoring
 │   ├── gap-upgrade-e2e.py   # Upgrade Validation from Y-1 to Y with E2E Tests
+│   ├── gap-account-roles.py # Account Role Permission Validation (upgrade permission gap, per role)
 │   ├── gap-all.sh           # Run all analyses
 │   ├── lib/                 # Shared libraries
 │   └── prod/                # Production scripts (GA readiness validation)
@@ -261,7 +263,8 @@ Scripts are designed for CI/CD integration:
 | `gap-cluster-install.py` | Always on success | Execution error only (check 11 is informational; missing snapshots SKIP) |
 | `gap-e2e-validation.py` | Always on success | Execution error only (check 12 is informational; missing JUnit SKIP; failed tests reported in the report) |
 | `gap-upgrade-e2e.py` | PASS or SKIP (missing upgrade JUnit) | Execution error OR validation FAIL (check 13; failed post-upgrade e2e or unhealthy COs) |
-| `gap-all.sh` | All checks 1-7 and 13 pass | Any check 1-7 or 13 fails OR execution error |
+| `gap-account-roles.py` | PASS or SKIP (policies not scaffolded / ref unreachable / no lower versions) | Execution error OR validation FAIL (check 14; an upgrade-from version's roles missing permissions the target needs) |
+| `gap-all.sh` | All checks 1-7, 13 and 14 pass | Any check 1-7, 13 or 14 fails OR execution error |
 
 **Important:** Validation distinguishes between **errors** and **warnings**:
 - **ERRORS** (missing expected changes): Validation FAILS → exit 1

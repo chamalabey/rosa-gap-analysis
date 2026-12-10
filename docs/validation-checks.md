@@ -22,6 +22,7 @@ All scripts use a consistent global check numbering system:
 | **12** | Target E2E Validation and alert monitoring | Consumes target-version `junit-rosa-e2e.xml` from the existing rosa-e2e test step. Does not compare baseline vs target. Fetches HCP, Classic, and OSD GCP JUnit. OSD GCP is skipped for OpenShift 5.x. Missing JUnit is SKIP. Ordinary failed e2e tests are reported as FAIL in the report and do not fail the job. Alert monitoring is a hard gate: a present-and-failing `VerifyNoCriticalAlerts` fails the check (exit 1); when the test is absent from a JUnit the subsection is SKIP and does not fail the check. | Exit 1 on alert-monitoring FAIL or execution error; ordinary e2e FAIL does not fail the job (exit 0) |
 | **13** | Upgrade Validation from Y-1 to Y with E2E Tests | Consumes existing rosa-e2e Y-1 → Y upgrade periodics (HCP, Classic STS, and OSD GCP). Does not provision clusters. Missing upgrade JUnit is SKIP. Failed post-upgrade e2e tests FAIL. Post-upgrade degraded/unavailable ClusterOperators FAIL when a JSON or oc-get txt snapshot is present. Duration comes from `upgrade-metrics.json` or `finished.json` timestamps. Missing duration and pre-upgrade COs are subsection SKIP. | Exit code 1 on FAIL |
 | **14** | Release Notes Fleet Risk | Deterministic keyword scan of the target OCP release notes (docs.redhat.com) against a curated ROSA/OSD fleet-risk catalog (`scripts/release-notes-risk-rules.yaml`). A rule fires when its patterns match; findings are overlaid on the live fleet (versions/topologies, per-minor cluster counts). Fetch/catalog failure is SKIP. Keyword highlighter only; a payload diff (`oc adm release extract`) is a separate check. | Informational; findings never fail the job (exit 0), execution error exits 1 |
+| **15** | Account Role Permission Validation | Finds AWS IAM permissions a cluster's account/operator/instance roles would be **missing when upgrading** to the target version. The **supported versions that can upgrade to the target** are resolved from the **Cincinnati upgrade graph** (`stable`/`fast`/`candidate`, plus `eus` for an even minor; falls back to the previous minor if Cincinnati is unavailable). For each supported upgrade-from minor it compares, **per role (per `resources/sts/{minor}/*.json` policy file)** at `--ref`/`MCC_REF` (default `master`), the target role policy against the source role policy: any action the target grants but the source does not (wildcard-aware, case-insensitive) is a permission that source version's cluster would lack at the target. Role files new in the target are reported as new roles, not missing permissions. **Two axes:** (1) **cross-minor** — target vs each supported upgrade-from minor; (2) **z-stream** — the target minor's policies at `--ref` vs their earliest git revision, surfacing permissions z-streams added mid-minor that a cluster on an early target z-stream would lack. Supported source versions are shown at z-stream granularity (e.g. 4.21.0…4.21.45 → 4.22.25). Each missing permission is annotated **release-declared** (present in the target release's CredentialsRequests, via `oc adm release extract`) or **policy-curated** (installer/control-plane instance-role permissions not expressed as a CredentialsRequest — still required; the annotation never drops them). Any cross-minor or z-stream gap FAILs; target policies not scaffolded / ref unreachable / no supported sources is SKIP. AWS/STS applies to 5.x too (no GCP). | Exit code 1 on FAIL |
 
 
 ## Check Execution by Script
@@ -64,6 +65,9 @@ All scripts use a consistent global check numbering system:
 ### gap-release-notes-fleet-risk.py
 - **Check 14:** Release Notes Fleet Risk (informational; deterministic keyword scan of the target OCP release notes against a curated fleet-risk catalog)
 
+### gap-account-roles.py
+- **Check 15:** Account Role Permission Validation (standard; per-role diff of the target's STS role policies against the Cincinnati-resolved supported upgrade-from versions — missing permissions when upgrading)
+
 ### gap-all.sh (Combined)
 Runs all checks in order:
 1. AWS STS (Checks 1-2)
@@ -77,7 +81,8 @@ Runs all checks in order:
 9. Target E2E Validation and alert monitoring (Check 12)
 10. Upgrade Validation from Y-1 to Y with E2E Tests (Check 13)
 11. Release Notes Fleet Risk (Check 14) - Info only
-12. Feature Gates (Check 8) - Info only, always executed last
+12. Account Role Permission Validation (Check 15)
+13. Feature Gates (Check 8) - Info only, always executed last
 
 ### Standalone (not part of CI)
 - **scripts/prod/gap-ga-validation.py** — GA Readiness Validation (run manually by SREs). See [ga-readiness-validation.md](ga-readiness-validation.md).

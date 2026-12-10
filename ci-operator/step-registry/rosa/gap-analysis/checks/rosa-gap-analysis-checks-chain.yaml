@@ -12,19 +12,22 @@ chain:
   - ref: rosa-gap-analysis-e2e-validation
   - ref: rosa-gap-analysis-upgrade-e2e
   - ref: rosa-gap-analysis-release-notes
+  - ref: rosa-gap-analysis-account-roles
   - ref: rosa-gap-analysis-feature-gates
   documentation: |-
     Reusable bundle of all rosa-gap-analysis checks in the same order as the
-    gap-all.sh job (global checks 1-7, then 9-14, with Feature Gates
+    gap-all.sh job (global checks 1-7, then 9-15, with Feature Gates
     #8 last). Each entry is an independent ref, so consumers can drop this chain
     into any workflow or inline the refs to add, remove, or reorder checks.
     Standard checks (aws-sts, gcp-wif, ocp-gate-ack, versions-channels,
-    ocm-version-gate, upgrade-e2e) fail the step on validation FAIL. e2e-validation
-    is hybrid: ordinary e2e test failures stay informational (exit 0) but a
-    present-and-failing VerifyNoCriticalAlerts alert-monitoring test fails the step
-    (exit 1); an absent or Ginkgo-skipped alert-monitoring test is SKIP. The rest
-    are informational (exit 0 on findings, SKIP on missing Prow snapshots/JUnit).
-    Checks 9-13 read Prow GCS snapshots/JUnit; Check #14 (release-notes) scans
-    docs.redhat.com release notes (no cluster provisioning). Pair with
+    ocm-version-gate, upgrade-e2e, account-roles) fail the step on validation FAIL.
+    e2e-validation is hybrid: ordinary e2e test failures stay informational
+    (exit 0) but a present-and-failing VerifyNoCriticalAlerts alert-monitoring test
+    fails the step (exit 1); an absent or Ginkgo-skipped alert-monitoring test is
+    SKIP. The rest are informational (exit 0 on findings, SKIP on missing Prow
+    snapshots/JUnit). Checks 9-13 read Prow GCS snapshots/JUnit; Check #14
+    (release-notes) scans docs.redhat.com release notes, and account-roles (#15)
+    compares the target version's required AWS permissions against the deployed STS
+    policies (SKIP when not yet scaffolded) — neither provisions clusters. Pair with
     rosa-gap-analysis-setup / -ocm-auth / -resolve-versions (pre) and
     rosa-gap-analysis-report / -cleanup (post).

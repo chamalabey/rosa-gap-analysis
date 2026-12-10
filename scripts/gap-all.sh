@@ -43,7 +43,7 @@ Optional Arguments:
   --target <version>       Target version (must be used with --baseline)
   --version <version>      Single version to analyze (auto-resolves baseline and target)
   --steps <steps>          Comma-separated list of steps to run (default: all)
-                           Available: aws,gcp,ocp,versions-channels,ocm-version-gate,api-resources,critical-alerts,cluster-install,e2e-validation,upgrade-e2e,release-notes,feature-gates
+                           Available: aws,gcp,ocp,versions-channels,ocm-version-gate,api-resources,critical-alerts,cluster-install,e2e-validation,upgrade-e2e,release-notes,account-roles,feature-gates
                            Example: --steps aws,gcp (runs only AWS and GCP)
                            Example: --steps api-resources (runs only API Resources and CRD comparison)
                            Example: --steps critical-alerts (runs only Critical Alerts Diff Validation)
@@ -101,6 +101,7 @@ Examples:
   # Run specific steps only
   $0 --version 4.22 --steps aws,gcp         # Only AWS and GCP
   $0 --baseline 4.21 --target 4.22 --steps aws  # Only AWS
+  $0 --version 4.21 --steps account-roles   # Only Account Role Permission validation (z-stream)
   $0 --steps feature-gates                  # Only Feature Gates (auto-detect versions)
 
   # Dry-run mode (show versions without running analysis)
@@ -300,9 +301,9 @@ if [[ -n "$STEPS" ]]; then
         # Trim whitespace
         step=$(echo "$step" | xargs)
 
-        if [[ "$step" != "aws" ]] && [[ "$step" != "gcp" ]] && [[ "$step" != "ocp" ]] && [[ "$step" != "versions-channels" ]] && [[ "$step" != "ocm-version-gate" ]] && [[ "$step" != "api-resources" ]] && [[ "$step" != "critical-alerts" ]] && [[ "$step" != "cluster-install" ]] && [[ "$step" != "e2e-validation" ]] && [[ "$step" != "upgrade-e2e" ]] && [[ "$step" != "release-notes" ]] && [[ "$step" != "feature-gates" ]]; then
+        if [[ "$step" != "aws" ]] && [[ "$step" != "gcp" ]] && [[ "$step" != "ocp" ]] && [[ "$step" != "versions-channels" ]] && [[ "$step" != "ocm-version-gate" ]] && [[ "$step" != "api-resources" ]] && [[ "$step" != "critical-alerts" ]] && [[ "$step" != "cluster-install" ]] && [[ "$step" != "e2e-validation" ]] && [[ "$step" != "upgrade-e2e" ]] && [[ "$step" != "release-notes" ]] && [[ "$step" != "account-roles" ]] && [[ "$step" != "feature-gates" ]]; then
             log_error "Invalid step: $step"
-            log_error "Valid steps are: aws, gcp, ocp, versions-channels, ocm-version-gate, api-resources, critical-alerts, cluster-install, e2e-validation, upgrade-e2e, release-notes, feature-gates"
+            log_error "Valid steps are: aws, gcp, ocp, versions-channels, ocm-version-gate, api-resources, critical-alerts, cluster-install, e2e-validation, upgrade-e2e, release-notes, account-roles, feature-gates"
             exit 1
         fi
     done
@@ -310,7 +311,7 @@ if [[ -n "$STEPS" ]]; then
     log_info "Steps to run: ${STEPS_ARRAY[*]}"
 else
     # Default: run all steps
-    STEPS_ARRAY=("aws" "gcp" "ocp" "versions-channels" "ocm-version-gate" "api-resources" "critical-alerts" "cluster-install" "e2e-validation" "upgrade-e2e" "release-notes" "feature-gates")
+    STEPS_ARRAY=("aws" "gcp" "ocp" "versions-channels" "ocm-version-gate" "api-resources" "critical-alerts" "cluster-install" "e2e-validation" "upgrade-e2e" "release-notes" "account-roles" "feature-gates")
 fi
 
 # Dry-run mode: show resolved versions and exit
@@ -330,7 +331,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
     if [[ -n "$STEPS" ]]; then
         log_info "Steps to run: ${STEPS_ARRAY[*]}"
     else
-        log_info "Steps to run: all (aws, gcp, ocp, ocm-version-gate, versions-channels, api-resources, critical-alerts, cluster-install, e2e-validation, upgrade-e2e, release-notes, feature-gates)"
+        log_info "Steps to run: all (aws, gcp, ocp, ocm-version-gate, versions-channels, api-resources, critical-alerts, cluster-install, e2e-validation, upgrade-e2e, release-notes, account-roles, feature-gates)"
     fi
     log_info "========================================="
     log_info "Exiting without running gap analysis"
@@ -373,6 +374,7 @@ main() {
             e2e-validation) checks_desc="${checks_desc}Target E2E Validation and alert monitoring, " ;;
             upgrade-e2e) checks_desc="${checks_desc}Upgrade Validation from Y-1 to Y with E2E Tests, " ;;
             release-notes) checks_desc="${checks_desc}Release Notes Fleet Risk, " ;;
+            account-roles) checks_desc="${checks_desc}Account Role Permission Validation, " ;;
             feature-gates) checks_desc="${checks_desc}Feature Gates, " ;;
         esac
     done
@@ -396,6 +398,7 @@ main() {
         ["e2e-validation"]=0
         ["upgrade-e2e"]=0
         ["release-notes"]=0
+        ["account-roles"]=0
         ["feature-gates"]=0
     )
     declare -A check_status=(
@@ -410,6 +413,7 @@ main() {
         ["e2e-validation"]=""
         ["upgrade-e2e"]=""
         ["release-notes"]=""
+        ["account-roles"]=""
         ["feature-gates"]=""
     )
     declare -A check_message=(
@@ -424,6 +428,7 @@ main() {
         ["e2e-validation"]=""
         ["upgrade-e2e"]=""
         ["release-notes"]=""
+        ["account-roles"]=""
         ["feature-gates"]=""
     )
     declare -A check_diff_count=(
@@ -438,6 +443,7 @@ main() {
         ["e2e-validation"]=0
         ["upgrade-e2e"]=0
         ["release-notes"]=0
+        ["account-roles"]=0
         ["feature-gates"]=0
     )
 
@@ -454,6 +460,7 @@ main() {
         ["e2e-validation"]=12
         ["upgrade-e2e"]=13
         ["release-notes"]=14
+        ["account-roles"]=15
         ["feature-gates"]=8
     )
     declare -A check_display_num=(
@@ -468,6 +475,7 @@ main() {
         ["e2e-validation"]=12
         ["upgrade-e2e"]=13
         ["release-notes"]=14
+        ["account-roles"]=15
         ["feature-gates"]=8
     )
     declare -A check_name=(
@@ -482,6 +490,7 @@ main() {
         ["e2e-validation"]="Target E2E Validation and alert monitoring"
         ["upgrade-e2e"]="Upgrade Validation from Y-1 to Y with E2E Tests"
         ["release-notes"]="Release Notes Fleet Risk"
+        ["account-roles"]="Account Role Permission Gap"
         ["feature-gates"]="Feature Gates Gap"
     )
     declare -A check_type=(
@@ -499,6 +508,7 @@ main() {
         ["e2e-validation"]="standard"
         ["upgrade-e2e"]="standard"
         ["release-notes"]="informational"
+        ["account-roles"]="standard"
         ["feature-gates"]="informational"
     )
     declare -A check_count_field=(
@@ -513,6 +523,7 @@ main() {
         ["e2e-validation"]="differences_count"
         ["upgrade-e2e"]="differences_count"
         ["release-notes"]="differences_count"
+        ["account-roles"]="differences_count"
         ["feature-gates"]="total_changes"
     )
 
@@ -640,6 +651,7 @@ EOF
         ["rosa-gap-analysis-e2e-validation"]="e2e-validation"
         ["rosa-gap-analysis-upgrade-e2e"]="upgrade-e2e"
         ["rosa-gap-analysis-release-notes"]="release-notes"
+        ["rosa-gap-analysis-account-roles"]="account-roles"
         ["rosa-gap-analysis-feature-gates"]="feature-gates"
     )
 
@@ -763,7 +775,7 @@ EOF
     # If feature_gates_result=1, it means script execution error, which should fail
     local should_exit_fail=false
 
-    for step in aws gcp ocp versions-channels ocm-version-gate api-resources critical-alerts cluster-install e2e-validation upgrade-e2e release-notes feature-gates; do
+    for step in aws gcp ocp versions-channels ocm-version-gate api-resources critical-alerts cluster-install e2e-validation upgrade-e2e release-notes account-roles feature-gates; do
         if should_run_step "$step" && [[ ${check_results[$step]} -eq 1 ]]; then
             should_exit_fail=true
             break
@@ -807,7 +819,7 @@ EOF
     local any_failed="$should_exit_fail"
 
     # Print individual check results
-    for step in aws gcp ocp versions-channels ocm-version-gate api-resources critical-alerts cluster-install e2e-validation upgrade-e2e release-notes feature-gates; do
+    for step in aws gcp ocp versions-channels ocm-version-gate api-resources critical-alerts cluster-install e2e-validation upgrade-e2e release-notes account-roles feature-gates; do
         if should_run_step "$step"; then
             print_individual_check "$step" "${check_display_num[$step]}" "${check_name[$step]}" \
                 "${check_results[$step]}" "${check_diff_count[$step]}" "${check_message[$step]}" \
@@ -819,7 +831,7 @@ EOF
 
     # Overall status with warnings
     local has_warnings=false
-    for step in aws gcp ocp versions-channels ocm-version-gate api-resources critical-alerts cluster-install e2e-validation upgrade-e2e release-notes feature-gates; do
+    for step in aws gcp ocp versions-channels ocm-version-gate api-resources critical-alerts cluster-install e2e-validation upgrade-e2e release-notes account-roles feature-gates; do
         if should_run_step "$step" && [[ ${check_results[$step]} -eq 0 ]] && [[ ${check_diff_count[$step]} -gt 0 ]]; then
             has_warnings=true
             break

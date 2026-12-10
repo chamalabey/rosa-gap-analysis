@@ -1,0 +1,19 @@
+{
+	"path": "rosa/gap-analysis/account-roles/rosa-gap-analysis-account-roles-ref.yaml",
+	"owners": {
+		"approvers": [
+			"tiwillia",
+			"dustman9000",
+			"bmeng",
+			"ravitri",
+			"rbhilare"
+		],
+		"reviewers": [
+			"tiwillia",
+			"dustman9000",
+			"bmeng",
+			"ravitri",
+			"rbhilare"
+		]
+	}
+}

@@ -185,7 +185,14 @@ def find_latest_reports(baseline, target, report_dir='reports'):
         'e2e_validation': None,
         'upgrade_e2e': None,
         'release_notes': None,
+        'account_roles': None,
     }
+
+    # Find Account Role Permission report (uses full versions, like AWS STS)
+    ar_roles_pattern = os.path.join(report_dir, f"gap-analysis-account-roles_{baseline}_to_{target}_*.json")
+    ar_roles_files = sorted(glob.glob(ar_roles_pattern))
+    if ar_roles_files:
+        reports['account_roles'] = ar_roles_files[-1]  # Latest
 
     # Find AWS STS report
     aws_pattern = os.path.join(report_dir, f"gap-analysis-aws-sts_{baseline}_to_{target}_*.json")
@@ -681,6 +688,43 @@ def main():
                     'low_severity': 0,
                 },
             },
+            'error_message': err_msg,
+            'note': err_msg,
+        }
+
+    # Load Account Role Permission data (Check #15)
+    if reports['account_roles']:
+        with open(reports['account_roles'], 'r') as f:
+            report_data['account_roles'] = json.load(f)
+        log_info(f"Loaded Account Role Permission report: {reports['account_roles']}")
+    else:
+        err_msg = get_status_msg(15, "Account Role Permission Validation skipped or not scaffolded")
+        status_data = load_status_check(15) or {}
+        status_errors = status_data.get('details', {}).get('errors', [])
+        report_data['account_roles'] = {
+            'validation_result': fallback_validation_result_local(15),
+            'baseline': args.baseline,
+            'target': args.target,
+            'target_minor': extract_minor_version(args.target),
+            'ref': 'master',
+            'summary': {
+                'source_count': 0,
+                'sources_with_gaps': 0,
+                'total_missing': 0,
+                'zstream_added': 0,
+                'differences_count': 0,
+                'release_required': 0,
+                'policy_only': 0,
+                'release_check_available': False,
+            },
+            'sources': [],
+            'source': {'path': '', 'url': '', 'ref': 'master', 'minor_count': 0, 'error': None},
+            'upgrade_sources': {'method': '', 'channels': [], 'supported_minors': [],
+                                'source_versions': {}, 'missing_policy_minors': [], 'error': None},
+            'release_check': {'available': False, 'action_count': 0},
+            'zstream': {'available': False, 'minor': extract_minor_version(args.target),
+                        'url': '', 'error': err_msg, 'first_commit': None,
+                        'added_roles': {}, 'new_roles': [], 'added_count': 0},
             'error_message': err_msg,
             'note': err_msg,
         }
