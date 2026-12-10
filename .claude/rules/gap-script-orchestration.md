@@ -26,11 +26,12 @@ Read these rules first:
 | 11 | `gap-cluster-install.py` | `cluster-install` | Informational; SKIP if no snapshot |
 | 12 | `gap-e2e-validation.py` | `e2e-validation` | Informational; report FAIL does not fail job |
 | 13 | `gap-upgrade-e2e.py` | `upgrade-e2e` | FAIL → exit 1 |
+| 14 | `gap-account-roles.py` | `account-roles` | FAIL → exit 1 |
 
 **Orchestration notes:**
-- **13 checks** today; next new check is **#14** (insert before `feature-gates` in `gap-all.sh`).
+- **14 checks** today; next new check is **#15** (insert before `feature-gates` in `gap-all.sh`).
 - `gap-all.sh` sets `GAP_FULL_REPORT=1` by default (per-check JSON + `status-check-<n>.json` + combined HTML/JSON).
-- `--steps` values: `aws,gcp,ocp,versions-channels,ocm-version-gate,api-resources,critical-alerts,cluster-install,e2e-validation,upgrade-e2e,feature-gates` (not `ocp-gate`).
+- `--steps` values: `aws,gcp,ocp,versions-channels,ocm-version-gate,api-resources,critical-alerts,cluster-install,e2e-validation,upgrade-e2e,account-roles,feature-gates` (not `ocp-gate`).
 - Standalone GA script: `scripts/prod/gap-ga-validation.py` (not in `gap-all.sh` / CI pipeline).
 - Unit tests: `make test` (`tests/`).
 
@@ -88,7 +89,7 @@ This is a high-impact change affecting multiple areas.
 ### Files to Update:
 1. scripts/gap-all.sh (add execution step before feature gates)
 2. scripts/generate-combined-report.py (add to aggregation)
-3. docs/validation-checks.md (add check #14 — next after current 13)
+3. docs/validation-checks.md (add check #15 — next after current 14)
 4. README.md (update validation checks table)
 5. CLAUDE.md (update validation table)
 
@@ -354,8 +355,9 @@ if __name__ == '__main__':
 8. Cluster Install (check 11) — step `cluster-install`
 9. Target E2E (check 12) — step `e2e-validation`
 10. Upgrade E2E (check 13) — step `upgrade-e2e`
-11. **[NEW SCRIPT HERE]** (check #14+) — insert before feature gates
-12. Feature Gates (check 8) — step `feature-gates` — **ALWAYS LAST**
+11. Account Role Permissions (check 14) — step `account-roles`
+12. **[NEW SCRIPT HERE]** (check #15+) — insert before feature gates
+13. Feature Gates (check 8) — step `feature-gates` — **ALWAYS LAST**
 
 When adding a script, update in `gap-all.sh`:
 - `STEPS` validation list and default `STEPS_ARRAY`
@@ -420,7 +422,7 @@ Before committing changes involving gap scripts:
 - Update essential commands if new patterns introduced
 
 **README.md:**
-- Update validation checks table (currently **13 checks** → N after adding a script)
+- Update validation checks table (currently **14 checks** → N after adding a script)
 - Update examples if relevant
 
 ## Anti-Patterns to Avoid

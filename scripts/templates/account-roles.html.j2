@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ type }} Report</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            line-height: 1.6; max-width: 1200px; margin: 0 auto; padding: 20px; background-color: #f5f5f5; }
+        .container { background-color: white; padding: 30px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        h1 { color: #333; border-bottom: 3px solid #0066cc; padding-bottom: 10px; }
+        h2 { color: #444; margin-top: 30px; border-bottom: 2px solid #e0e0e0; padding-bottom: 8px; }
+        h3 { color: #555; margin-top: 20px; }
+        .metadata { background-color: #f8f9fa; padding: 15px; border-radius: 5px; margin: 20px 0; }
+        .metadata p { margin: 5px 0; }
+        .summary-card { display: inline-block; margin: 10px; padding: 20px; background-color: #e3f2fd;
+            border-radius: 5px; border-left: 4px solid #0066cc; min-width: 150px; }
+        .summary-card.success { background-color: #e8f5e9; border-left-color: #4caf50; }
+        .summary-card.danger { background-color: #f8d7da; border-left-color: #dc3545; }
+        .summary-card .num { font-size: 1.8em; font-weight: 700; display: block; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #ddd; vertical-align: top; }
+        th { background-color: #0066cc; color: white; font-weight: 600; }
+        tr:hover { background-color: #f5f5f5; }
+        .removed { color: #f44336; font-weight: 500; }
+        code { background-color: #f4f4f4; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', monospace; }
+        .alert { padding: 15px; margin: 20px 0; border-radius: 5px; border-left: 4px solid; }
+        .alert.error { background-color: #f8d7da; border-color: #dc3545; color: #721c24; }
+        .alert.success { background-color: #e8f5e9; border-color: #28a745; color: #155724; }
+        .alert.info { background-color: #d1ecf1; border-color: #17a2b8; color: #0c5460; }
+        .footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid #e0e0e0;
+            text-align: center; color: #666; font-size: 0.9em; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>CHECK #14: {{ type }}</h1>
+
+        <div class="metadata">
+            <p><strong>Upgrade-to (target):</strong> {{ target }} (minor {{ target_minor }})</p>
+            <p><strong>managed-cluster-config ref:</strong> <code>{{ ref }}</code></p>
+            {% if upgrade_sources %}
+            <p><strong>Supported upgrade-from versions:</strong>
+               {{ upgrade_sources.supported_minors | join(', ') if upgrade_sources.supported_minors else '(none)' }}
+               <em>(source: {{ upgrade_sources.method }}{% if upgrade_sources.channels %}; channels {{ upgrade_sources.channels | join(', ') }}{% endif %})</em>
+            </p>
+            {% if upgrade_sources.missing_policy_minors %}
+            <p><em>Supported but no STS policy in the repo (not compared): {{ upgrade_sources.missing_policy_minors | join(', ') }}</em></p>
+            {% endif %}
+            {% endif %}
+            <p><strong>Generated:</strong> {{ timestamp }}</p>
+            <p>Compares the target version's role policies against the supported versions that can
+               upgrade to it (Cincinnati upgrade graph); lists the AWS permissions each would be missing, per role.</p>
+        </div>
+
+        {% if validation_result == 'PASS' %}
+        <div class="alert success">
+            <strong>✓ PASS</strong> — no upgrade-from version is missing any permission the
+            {{ target_minor }} role policies require ({{ summary.source_count }} version(s) compared).
+        </div>
+        {% elif validation_result == 'FAIL' %}
+        <div class="alert error">
+            <strong>✗ FAIL</strong> — upgrading clusters would be missing permissions at {{ target_minor }}:
+            {{ summary.total_missing }} cross-minor (across {{ summary.sources_with_gaps }} of {{ summary.source_count }}
+            upgrade-from version(s)){% if summary.zstream_added %} and {{ summary.zstream_added }} z-stream (added within {{ target_minor }}){% endif %}.
+        </div>
+        {% else %}
+        <div class="alert info">
+            <strong>ℹ SKIP</strong> — {{ note|default('role policies were not available to validate.') }}
+        </div>
+        {% endif %}
+
+        <h2>Summary</h2>
+        <div>
+            <div class="summary-card">
+                <span class="num">{{ summary.source_count }}</span>
+                Upgrade-from versions compared
+            </div>
+            <div class="summary-card {% if summary.sources_with_gaps == 0 %}success{% else %}danger{% endif %}">
+                <span class="num">{{ summary.sources_with_gaps }}</span>
+                Versions with gaps
+            </div>
+            <div class="summary-card {% if summary.total_missing == 0 %}success{% else %}danger{% endif %}">
+                <span class="num">{{ summary.total_missing }}</span>
+                Cross-minor missing
+            </div>
+            <div class="summary-card {% if (summary.zstream_added or 0) == 0 %}success{% else %}danger{% endif %}">
+                <span class="num">{{ summary.zstream_added or 0 }}</span>
+                Z-stream added (within {{ target_minor }})
+            </div>
+        </div>
+        {% if summary.release_check_available and summary.total_missing %}
+        <p>Of the missing permissions: <strong>{{ summary.release_required }}</strong> are
+           <span style="color:#b26a00;">release-declared</span> (in the target release CredentialsRequests) and
+           <strong>{{ summary.policy_only }}</strong> are <span style="color:#555;">policy-curated</span>
+           (installer/control-plane role policies, not CredentialsRequests — still required by the target role).</p>
+        {% elif not summary.release_check_available %}
+        <p><em>Release CredentialsRequests were unavailable, so missing permissions are not annotated release-declared vs policy-curated.</em></p>
+        {% endif %}
+
+        {% if sources %}
+        <h2>Per-version results</h2>
+        <table>
+            <thead><tr><th>Upgrade from</th><th>Status</th><th style="text-align:center;">Missing</th><th>Roles missing permissions</th></tr></thead>
+            <tbody>
+                {% for s in sources %}
+                <tr>
+                    <td><code>{{ s.minor }} → {{ target_minor }}</code>
+                        {% if upgrade_sources and upgrade_sources.source_versions and upgrade_sources.source_versions[s.minor] %}
+                        <br><small>z-streams: {{ upgrade_sources.source_versions[s.minor][:5] | join(', ') }}{% if upgrade_sources.source_versions[s.minor]|length > 5 %} …{% endif %} → {{ target }}</small>
+                        {% endif %}
+                    </td>
+                    <td>{% if s.missing_count == 0 %}<span style="color:#28a745;">✓ OK</span>{% else %}<span class="removed">✗ {{ s.missing_count }} missing</span>{% endif %}</td>
+                    <td style="text-align:center;">{{ s.missing_count }}</td>
+                    <td>
+                        {% if s.missing_roles %}
+                        {% for role, actions in s.missing_roles | dictsort %}
+                        <div><strong>{{ role }}</strong>
+                            <ul style="margin:4px 0;">{% for a in actions %}<li class="removed"><code>{{ a.action }}</code>
+                                {% if a.required_by_release is sameas true %}<span style="color:#b26a00;" title="declared in the target release CredentialsRequests">[release-declared]</span>
+                                {% elif a.required_by_release is sameas false %}<span style="color:#555;" title="installer/control-plane role policy; not a CredentialsRequest (still required)">[policy-curated]</span>{% endif %}
+                            </li>{% endfor %}</ul>
+                        </div>
+                        {% endfor %}
+                        {% else %}—{% endif %}
+                        {% if s.new_roles %}<div><em>New role policies at {{ target_minor }} (not present at {{ s.minor }}): {{ s.new_roles | join(', ') }}</em></div>{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+
+        {% if zstream and zstream.available %}
+        <h2>Z-stream drift within {{ zstream.minor }}</h2>
+        <p>Permissions added to <code>resources/sts/{{ zstream.minor }}/</code> since it was introduced
+           {% if zstream.first_commit %}(first commit <code>{{ zstream.first_commit.sha }}</code>, {{ zstream.first_commit.date[:10] }}){% endif %}.
+           A cluster provisioned on an early {{ zstream.minor }} z-stream (and not refreshed) would be missing these.</p>
+        {% if zstream.added_roles %}
+        <table>
+            <thead><tr><th>Role</th><th>Permissions added by z-streams</th></tr></thead>
+            <tbody>
+                {% for role, actions in zstream.added_roles | dictsort %}
+                <tr><td><strong>{{ role }}</strong></td>
+                    <td>{% for a in actions %}<code class="removed">{{ a.action }}</code>{% if a.required_by_release is sameas false %} <span style="color:#555;">(policy-curated)</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p>✓ No permissions were added to {{ zstream.minor }} role policies after its first commit.</p>
+        {% endif %}
+        {% if zstream.new_roles %}<p><em>New role policies added mid-{{ zstream.minor }}: {{ zstream.new_roles | join(', ') }}</em></p>{% endif %}
+        {% elif zstream %}
+        <h2>Z-stream drift within {{ zstream.minor }}</h2>
+        <p><em>z-stream history unavailable: {{ zstream.error }}</em></p>
+        {% endif %}
+
+        <h2>Source</h2>
+        <p>Policies read from
+            <a href="{{ source.url }}">{{ source.path }}@{{ ref }}</a>
+            ({{ source.minor_count }} minor(s) discovered).
+            {% if source.error %}<br><em>{{ source.error }}</em>{% endif %}
+        </p>
+
+        <div class="footer">
+            <p>Generated by rosa-gap-analysis · CHECK #14 Account Role Permission Validation</p>
+        </div>
+    </div>
+</body>
+</html>

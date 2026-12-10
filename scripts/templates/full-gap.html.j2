@@ -816,6 +816,32 @@
                     </tr>
                     {% endif %}
 
+                    {% if account_roles %}
+                    <tr>
+                        <td><strong>CHECK #14:</strong> Account Role Permission Validation</td>
+                        <td>
+                            {% if account_roles.validation_result == 'FAIL' %}
+                            <span class="removed">❌ FAIL</span>
+                            {% elif account_roles.validation_result == 'SKIP' %}
+                            <span class="changed">ℹ SKIP</span>
+                            {% else %}
+                            <span class="added">✅ PASS</span>
+                            {% endif %}
+                        </td>
+                        <td style="text-align: center;">-</td>
+                        <td style="text-align: center;">{{ account_roles.summary.differences_count or 0 }}</td>
+                        <td>
+                            {% if account_roles.validation_result == 'SKIP' %}
+                            {{ account_roles.error_message or account_roles.note or 'STS policies unavailable' }}
+                            {% else %}
+                            {{ account_roles.summary.total_missing or 0 }} cross-minor (across
+                            {{ account_roles.summary.sources_with_gaps or 0 }} of {{ account_roles.summary.source_count or 0 }} version(s)),
+                            {{ account_roles.summary.zstream_added or 0 }} z-stream (ref {{ account_roles.ref }})
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endif %}
+
                     {% if feature_gates %}
                     {% if feature_gates.comparison %}
                     {% set fg_added = feature_gates.comparison.added|length %}
@@ -2086,6 +2112,63 @@
             {% endif %}
             {% endif %}
             {% endfor %}
+            {% endif %}
+
+            {% if account_roles %}
+            <h2 id="account-roles">CHECK #14: Account Role Permission Validation</h2>
+            <p>Finds AWS IAM permissions a cluster's account/operator/instance roles would be missing when upgrading to <strong>{{ account_roles.target }}</strong>. Compares the target version's managed-cluster-config <code>resources/sts/{{ account_roles.target_minor }}/</code> role policies (ref <code>{{ account_roles.ref }}</code>) against the <strong>supported versions that can upgrade to it</strong> (Cincinnati upgrade graph), per role (wildcard-aware). Standard check: any upgrade-from version missing permissions FAILs. Unavailable/not-scaffolded policies SKIP.</p>
+            {% if account_roles.upgrade_sources and account_roles.upgrade_sources.supported_minors %}
+            <p><strong>Supported upgrade-from versions:</strong> {{ account_roles.upgrade_sources.supported_minors | join(', ') }} <em>(source: {{ account_roles.upgrade_sources.method }})</em></p>
+            {% endif %}
+            {% if account_roles.note %}<p><em>{{ account_roles.note }}</em></p>{% endif %}
+            {% if account_roles.validation_result == 'SKIP' %}
+            <div style="background-color: #d1ecf1; border-left: 4px solid #0c5460; padding: 15px; margin: 20px 0; border-radius: 5px;">
+                <strong>Skipped:</strong> {{ account_roles.error_message or account_roles.note or 'STS role policies were not available to validate.' }}
+            </div>
+            {% elif account_roles.validation_result == 'FAIL' %}
+            <div style="background-color: #f8d7da; border-left: 4px solid #721c24; padding: 15px; margin: 20px 0; border-radius: 5px;">
+                <strong>Failed:</strong> {{ account_roles.summary.sources_with_gaps or 0 }} of {{ account_roles.summary.source_count or 0 }} upgrade-from version(s) would have roles missing permissions required at {{ account_roles.target_minor }} ({{ account_roles.summary.total_missing or 0 }} missing entries).
+            </div>
+            {% else %}
+            <div style="background-color: #e8f5e9; border-left: 4px solid #155724; padding: 15px; margin: 20px 0; border-radius: 5px;">
+                <strong>Passed:</strong> all {{ account_roles.summary.source_count or 0 }} upgrade-from version(s) have the permissions {{ account_roles.target_minor }} needs.
+            </div>
+            {% endif %}
+            {% if account_roles.sources %}
+            <table>
+                <thead><tr><th>Upgrade from</th><th style="text-align: center;">Missing</th><th>Roles missing permissions</th></tr></thead>
+                <tbody>
+                    {% for s in account_roles.sources %}
+                    <tr>
+                        <td><code>{{ s.minor }} → {{ account_roles.target_minor }}</code></td>
+                        <td style="text-align: center;">{% if s.missing_count == 0 %}<span class="added">0</span>{% else %}<span class="removed">{{ s.missing_count }}</span>{% endif %}</td>
+                        <td>
+                            {% if s.missing_roles %}
+                            {% for role, actions in s.missing_roles | dictsort %}
+                            <div><strong>{{ role }}</strong>: {% for a in actions %}<code class="removed">{{ a.action }}</code>{% if a.required_by_release is sameas false %} <span style="color:#555;" title="installer/control-plane role policy; not a CredentialsRequest (still required)">(policy-curated)</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</div>
+                            {% endfor %}
+                            {% else %}—{% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
+            {% if account_roles.zstream and account_roles.zstream.available and account_roles.zstream.added_count %}
+            <h3>Z-stream drift within {{ account_roles.target_minor }}</h3>
+            <p>Permissions added to <code>resources/sts/{{ account_roles.target_minor }}/</code> since its first commit
+               {% if account_roles.zstream.first_commit %}(<code>{{ account_roles.zstream.first_commit.sha }}</code>, {{ account_roles.zstream.first_commit.date[:10] }}){% endif %} —
+               clusters on an early {{ account_roles.target_minor }}.z would lack these:</p>
+            <table>
+                <thead><tr><th>Role</th><th>Added by z-streams</th></tr></thead>
+                <tbody>
+                    {% for role, actions in account_roles.zstream.added_roles | dictsort %}
+                    <tr><td><strong>{{ role }}</strong></td>
+                        <td>{% for a in actions %}<code class="removed">{{ a.action }}</code>{% if a.required_by_release is sameas false %} <span style="color:#555;">(policy-curated)</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
             {% endif %}
 
             {% if feature_gates %}

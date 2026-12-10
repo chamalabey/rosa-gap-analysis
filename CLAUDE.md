@@ -42,7 +42,7 @@ Claude follows an impact-based approach in this repository:
 ## Architecture
 
 **3-Layer Design:**
-1. Individual analyzers (`scripts/gap-*.py`) - AWS STS, GCP WIF, OCP Admin Gates, Versions & Channels, OCM Version Gate, API Resources and CRD, Critical Alerts, Cluster Install, Target E2E Validation, Upgrade Validation from Y-1 to Y with E2E Tests, Feature Gates
+1. Individual analyzers (`scripts/gap-*.py`) - AWS STS, GCP WIF, OCP Admin Gates, Versions & Channels, OCM Version Gate, API Resources and CRD, Critical Alerts, Cluster Install, Target E2E Validation, Upgrade Validation from Y-1 to Y with E2E Tests, Account Role Permissions, Feature Gates
 2. Orchestrator (`scripts/gap-all.sh`) - Nightly runner; delegates each check to its step-registry `commands.sh` (single source of check logic), generates combined reports
 3. Shared libraries (`scripts/lib/`, `ci/lib/`) - Version resolution, validation, reporting, CI utilities
 
@@ -55,10 +55,10 @@ Claude follows an impact-based approach in this repository:
 - ROSA CLI (`rosa`) → ROSA HCP and OSD GCP marketplace availability (optional, graceful fallback)
 
 **Key Patterns:**
-- **Exit codes**: Checks 1-7 and CHECK #13 (Upgrade Validation from Y-1 to Y with E2E Tests) exit 1 on validation FAIL; CHECK #8 (Feature Gates), CHECK #9 (API Resources and CRD Diff Validation), CHECK #10 (Critical Alerts Diff Validation), CHECK #11 (Cluster Install and Delete Validation), and CHECK #12 (Target E2E Validation) exit 0 even when differences are found (informational only); missing snapshots/JUnit for checks 9, 10, 11, 12, and 13 are SKIP; all scripts exit 1 on execution errors
+- **Exit codes**: Checks 1-7, CHECK #13 (Upgrade Validation from Y-1 to Y with E2E Tests) and CHECK #14 (Account Role Permission Validation) exit 1 on validation FAIL; CHECK #8 (Feature Gates), CHECK #9 (API Resources and CRD Diff Validation), CHECK #10 (Critical Alerts Diff Validation), CHECK #11 (Cluster Install and Delete Validation), and CHECK #12 (Target E2E Validation) exit 0 even when differences are found (informational only); missing snapshots/JUnit for checks 9, 10, 11, 12, and 13 are SKIP, and CHECK #14 is SKIP when the target's STS role policies are not yet scaffolded, the ref is unreachable, or there are no lower upgrade-from minors; all scripts exit 1 on execution errors
 - **Version resolution**: CLI flags > env vars > auto-detect (Sippy API)
 - **Reports**: All scripts generate HTML/JSON simultaneously using Jinja2 templates
-- **Validation**: 13 globally numbered checks; checks 1-7 and CHECK #13 (Upgrade Validation from Y-1 to Y with E2E Tests) are standard (can FAIL); CHECK #8 (Feature Gates), CHECK #9 (API Resources and CRD Diff Validation), CHECK #10 (Critical Alerts Diff Validation), CHECK #11 (Cluster Install and Delete Validation), and CHECK #12 (Target E2E Validation) are informational only. Feature Gates always executes last.
+- **Validation**: 14 globally numbered checks; checks 1-7, CHECK #13 (Upgrade Validation from Y-1 to Y with E2E Tests) and CHECK #14 (Account Role Permission Validation) are standard (can FAIL); CHECK #8 (Feature Gates), CHECK #9 (API Resources and CRD Diff Validation), CHECK #10 (Critical Alerts Diff Validation), CHECK #11 (Cluster Install and Delete Validation), and CHECK #12 (Target E2E Validation) are informational only. CHECK #14 runs before Feature Gates; Feature Gates always executes last.
 - **GA Readiness Validation**: Standalone script (`scripts/prod/gap-ga-validation.py`) for SREs to run manually; not part of CI pipeline
 - **5.x is AWS/STS-only**: All GCP/WIF checks are skipped for 5.x+ versions. Use `is_version_5x()` from `common.py`. OSD GCP skip is **per-version** (a 4.x baseline still gets GCP marketplace/WIF checked even when target is 5.x). Applies to `gap-gcp-wif.py`, `gap-ocm-version-gate.py`, `gap-versions-channels.py`, and `gap-ga-validation.py`. Checks #9–#12 compare `--topology hcp`, `--topology classic`, and `--topology osd-gcp`, each to itself. OSD GCP snapshots/JUnit are skipped when either compared minor is 5.x. Check #13 (Upgrade Validation from Y-1 to Y with E2E Tests) covers HCP, Classic, and OSD GCP (`osd-gcp-upgrade-staging-y-minus-1`). Missing snapshots/JUnit → SKIP. For **5.x targets**, use HCP/Classic upgrade paths (OSD GCP → 5.x is not a product path; missing/no matching job → SKIP). 5.0 is treated as another OpenShift version.
 - **GA-aware channel checking**: `gap-versions-channels.py` checks all channels (candidate, fast, stable, eus) for GA versions but only candidate for pre-GA. This applies to both channel availability AND marketplace checks. Channel availability FAILs for GA or next-after-GA targets, WARNs for further-out dev versions
@@ -104,6 +104,9 @@ python3 ./scripts/gap-e2e-validation.py --version 4.22
 python3 ./scripts/gap-e2e-validation.py --baseline 4.21 --target 4.22 --topology hcp
 python3 ./scripts/gap-upgrade-e2e.py --version 4.22
 python3 ./scripts/gap-upgrade-e2e.py --baseline 4.21 --target 4.22 --topology hcp
+python3 ./scripts/gap-account-roles.py --version 4.22                 # missing perms upgrading to 4.22 from every lower minor
+python3 ./scripts/gap-account-roles.py --baseline 4.21 --target 4.22  # baseline only resolves the target
+python3 ./scripts/gap-account-roles.py --version 4.22 --ref <sha>     # read MCC role policies at a specific ref
 
 # GA Readiness Validation (standalone, run manually by SREs - see docs/ga-readiness-validation.md)
 python3 ./scripts/prod/gap-ga-validation.py --version 4.22
@@ -141,6 +144,7 @@ export GH_TOKEN="..." && ./ci/prow-autofix.sh
 | **11** | gap-cluster-install.py | Live ROSA ClusterOperator/node install health from Prow GCS snapshots (Info only). Same topologies as Check #9. Missing snapshots → SKIP. Delete-duration metrics are not in the snapshot yet. | No |
 | **12** | gap-e2e-validation.py | Target-version rosa-e2e JUnit and alert monitoring (Info only). HCP, Classic, and OSD GCP JUnit. OSD GCP skipped for 5.x. Missing JUnit → SKIP. Failed tests are reported as FAIL in the report and do not fail the job. Alert monitoring SKIP until VerifyNoCriticalAlerts exists in rosa-e2e (September). | No |
 | **13** | gap-upgrade-e2e.py | Upgrade Validation from Y-1 to Y with E2E Tests (standard). Consumes rosa-e2e HCP, Classic, and OSD GCP Y-1 upgrade periodics. Missing JUnit → SKIP. Failed post-upgrade e2e or unhealthy ClusterOperators → FAIL. Duration from metrics or `finished.json`. Pre-upgrade COs SKIP until published. | Yes |
+| **14** | gap-account-roles.py | Account Role Permission Validation (standard). Finds AWS IAM permissions a cluster's roles would be **missing when upgrading** to the target. Resolves the **supported upgrade-from versions from the Cincinnati graph** (stable/fast/candidate, +eus for even minors; falls back to previous minor), then per-role (per `resources/sts/{minor}/*.json`) diffs the target minor's role policies against each supported source at `--ref`/`MCC_REF` (default `master`), wildcard-aware/case-insensitive. **Two axes:** cross-minor (target vs each supported upgrade-from minor) and z-stream (`collect_sts_minor_history`: target minor policies at `--ref` vs their earliest git commit → permissions added mid-minor that early target-z-stream clusters lack); source versions labeled at z-stream granularity. Each missing permission is annotated **release-declared** (in the target release's CredentialsRequests via `oc adm release extract`) or **policy-curated** (installer/control-plane instance-role perms not in a CredentialsRequest — still required; annotation never drops them). Any cross-minor or z-stream gap → FAIL. Not scaffolded / ref unreachable / no supported sources → SKIP. AWS/STS applies to 5.x too (no GCP). | Yes |
 
 **Standalone (not in CI pipeline):**
 
@@ -210,9 +214,9 @@ from reporters import generate_html_report, generate_json_report
 
 **Step registry (`ci-operator/step-registry/rosa/gap-analysis/`):**
 - ci-operator step-registry implementation of the gap-analysis job (openshift/release layout, destined upstream). See [docs/step-registry-workflow.md](docs/step-registry-workflow.md)
-- **Refs**: 5 lifecycle (`setup`, `ocm-auth`, `resolve-versions`, `report`, `cleanup`) + 11 check refs (one per gap-all.sh check; `critical-alerts-diff` renamed to avoid colliding with the upstream capture ref) + `ga-validation` (GA readiness — **individual-only, not in any workflow/chain**; GA readiness stays standalone/manual, not CI)
-- **Chain** `rosa-gap-analysis-checks` (all 11 checks, feature-gates last). **2 workflows**: `rosa-gap-analysis-aggregated` (checks + combined report), `rosa-gap-analysis-independent` (per-check reports, no aggregation). Both run the checks chain in **`post`** (not `test`) so every check runs even after a failure; a standard-check FAIL still fails the job.
-- **OCM auth**: ocm-auth + the 11 check refs mount the `rosa-e2e`/`gap-analysis` credential collection at `/var/run/ocm-credentials` (keys `sso-client-id`/`sso-client-secret`, matching the CI config) and log in via `scripts/lib/ocm_auth.sh` — each step loads `OCM_CLIENT_ID`/`OCM_CLIENT_SECRET` and authenticates in its own pod (`ocm_load_credentials` + `ocm_authenticate`).
+- **Refs**: 5 lifecycle (`setup`, `ocm-auth`, `resolve-versions`, `report`, `cleanup`) + 12 check refs (one per gap-all.sh check; `critical-alerts-diff` renamed to avoid colliding with the upstream capture ref) + `ga-validation` (GA readiness — **individual-only, not in any workflow/chain**; GA readiness stays standalone/manual, not CI)
+- **Chain** `rosa-gap-analysis-checks` (all 12 checks, `account-roles` then feature-gates last). **2 workflows**: `rosa-gap-analysis-aggregated` (checks + combined report), `rosa-gap-analysis-independent` (per-check reports, no aggregation). Both run the checks chain in **`post`** (not `test`) so every check runs even after a failure; a standard-check FAIL still fails the job.
+- **OCM auth**: ocm-auth + the 12 check refs mount the `rosa-e2e`/`gap-analysis` credential collection at `/var/run/ocm-credentials` (keys `sso-client-id`/`sso-client-secret`, matching the CI config) and log in via `scripts/lib/ocm_auth.sh` — each step loads `OCM_CLIENT_ID`/`OCM_CLIENT_SECRET` and authenticates in its own pod (`ocm_load_credentials` + `ocm_authenticate`).
 - Each check ref self-reports; state via `${SHARED_DIR}` (`gap-versions.env`, `ocm-token`), artifacts via `${ARTIFACT_DIR}`; refs use `from: gap-analysis` (the ci/Containerfile image). Validate with openshift/release `make validate-step-registry` (ci-operator-configresolver `--validate-only`)
 
 **Container (ci/Containerfile):**
@@ -302,6 +306,7 @@ from reporters import generate_html_report, generate_json_report
 - `reporters.py` - Multi-format report generation
 - `ack_validation.py` - managed-cluster-config validation logic
 - `marketplace.py` - AWS/GCP marketplace enablement checks (used by gap-aws-sts, gap-gcp-wif, gap-ga-validation)
+- `role_permissions.py` - Account-role permission helpers for CHECK #14 (`supported_upgrade_source_minors` resolves supported upgrade-from minors+z-stream versions from the Cincinnati graph; `collect_sts_policies` reads every `resources/sts/{minor}/*.json` at a ref; `compare_upgrade_permissions` does the per-role cross-minor diff with release-declared/policy-curated annotation; `collect_sts_minor_history` does the z-stream (git-history) diff; wildcard-aware `find_missing_actions`; used by gap-account-roles)
 - `prow_artifacts.py` - Prow GCS snapshot/JUnit fetch for Checks #9-13
 - `logging.sh` - Bash logging functions
 - `openshift-releases.sh` - Bash version resolution (includes `resolve_openshift_version()`, `get_latest_version_for_line()`, `get_previous_z_stream_version()`, `get_all_minor_versions_from_accepted_streams()`)

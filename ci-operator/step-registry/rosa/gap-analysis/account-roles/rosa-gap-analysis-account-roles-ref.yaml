@@ -1,0 +1,43 @@
+ref:
+  as: rosa-gap-analysis-account-roles
+  from: gap-analysis
+  grace_period: 1m
+  timeout: 30m
+  commands: rosa-gap-analysis-account-roles-commands.sh
+  credentials:
+  - collection: rosa-e2e
+    group: gap-analysis
+    mount_path: /var/run/ocm-credentials
+  resources:
+    requests:
+      cpu: 100m
+      memory: 800Mi
+  env:
+  - name: OPENSHIFT_VERSION
+    default: ""
+    documentation: Single version to analyze (auto-resolves BASELINE/TARGET). Optional if rosa-gap-analysis-resolve-versions ran first.
+  - name: BASELINE
+    default: ""
+    documentation: Explicit baseline version (used with TARGET).
+  - name: TARGET
+    default: ""
+    documentation: Explicit target version (used with BASELINE).
+  - name: MCC_REF
+    default: ""
+    documentation: managed-cluster-config git ref to read STS role policies from. Empty uses master (current intended policies); set a commit/branch/tag to validate a specific point in time.
+  - name: OCM_LOGIN_ENV
+    default: "staging"
+    documentation: OCM environment for login; OCM/ROSA-backed data degrades gracefully if unavailable.
+  documentation: |-
+    Runs gap-account-roles.py (Check #14: Account Role Permission Validation).
+    Finds AWS IAM permissions a cluster's account/operator/instance roles would
+    be missing when upgrading to the target OpenShift version. Compares the
+    target version's managed-cluster-config resources/sts/{minor}/ role policies
+    (MCC_REF, default master) against every lower minor a cluster could be
+    upgrading from, per role (wildcard-aware). Flags permissions upgrading
+    clusters would lack — the blind spot fresh-role e2e jobs never signal.
+    Standard check: a non-zero exit (validation FAIL) fails the step; SKIP
+    (policies not scaffolded / ref unreachable / no lower versions) exits 0.
+    Reads resolved versions from ${SHARED_DIR}/gap-versions.env (or env), writes
+    its report into ${SHARED_DIR}/gap-analysis-reports and ${ARTIFACT_DIR}.
+    Requires the gap-analysis image (python3 + scripts/gap-*.py).
