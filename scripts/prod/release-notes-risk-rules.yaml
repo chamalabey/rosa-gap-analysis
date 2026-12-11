@@ -1,0 +1,645 @@
+# Release-notes fleet-risk rule catalog (deterministic, non-AI)
+# =============================================================================
+# Used by scripts/prod/gap-release-notes-fleet-risk.py. The scanner regex-matches
+# each rule's `patterns` (case-insensitive) against the text of an OCP release-
+# notes page. A rule that matches becomes one finding; the matching quote and the
+# nearest section heading are extracted from the page at scan time.
+#
+# This catalog was built by reading the published release notes for every
+# ROSA/OSD-relevant minor (4.16 -> 4.22) plus the 5.0 target. It is motivated by
+# incident itn-2026-00265: a CVO-managed default `ClusterImagePolicy` named
+# `openshift` (sigstore signature verification) collided with managed objects and
+# set Upgradeable=False on older/EOL (4.16) clusters. See the `cluster-image-
+# policy-default` rule.
+#
+# SCOPE / LIMITATION (read this): a deterministic catalog catches KNOWN risk
+# classes with zero false CI failures and full reproducibility. It does NOT
+# "comprehend" novel release-note prose the way an LLM would. Absence of findings
+# means "no catalogued risk matched", NOT "no risk". To teach the scanner a new
+# risk class, add a rule here -- no code change needed.
+#
+# Rule fields the scanner reads:
+#   id                  unique slug
+#   risk_type           one of: default-cr-conflict | version-skew-enforcement |
+#                       signature-requirement | upgrade-blocker | admin-ack-gap |
+#                       default-behavior-change
+#   title               short (<=80 chars)
+#   severity            high | medium | low
+#   patterns            1-N regexes; rule fires if ANY matches (case-insensitive)
+#   topologies          [] = all; else subset of
+#                       [HCP, Classic, "OSD GCP", "OSD AWS"]
+#   recommended_action  ack | mcc-change | sop | fleet-comms | no-op
+#   explanation         why it is a ROSA/OSD fleet risk
+# Documentation-only (ignored by the scanner, kept for auditability):
+#   provenance          which release(s)/section(s) the rule was derived from
+# =============================================================================
+
+version: 1
+
+rules:
+
+  # ───────────────────────── default-cr-conflict ─────────────────────────
+
+  - id: cluster-image-policy-default
+    risk_type: default-cr-conflict
+    title: "Default `openshift` ClusterImagePolicy collides with managed/customer CIP"
+    severity: high
+    patterns:
+      - 'ClusterImagePolicy'
+      - 'cluster image policy named `?openshift`?'
+      - 'default `?openshift`? cluster image policy'
+      - 'ConflictingClusterImagePolicy'
+    topologies: []
+    recommended_action: mcc-change
+    explanation: >
+      The exact itn-2026-00265 class: a CVO-managed default ClusterImagePolicy
+      named `openshift` (TP in 4.20, GA default-on in 4.21). If managed-cluster-
+      config, Hive, an add-on, or a customer already created a CIP named
+      `openshift`, the pre-existing object collides with the new default and sets
+      Upgradeable=False, blocking the fleet upgrade until it is removed.
+    provenance:
+      - "4.20 §1.3.15 Nodes (sigstore GA, default CIP TP-gated)"
+      - "4.21 §1.3.14 Nodes (default `openshift` CIP GA, Upgradeable=False on conflict)"
+      - "4.17 §1.6.10 OCPBUGS-36344 (CIP rewrites /etc/containers/registries.d - precursor)"
+
+  - id: default-networkpolicy-reserved-namespace
+    risk_type: default-cr-conflict
+    title: "Default deny-all NetworkPolicy in openshift-* namespaces blocks pods"
+    severity: high
+    # Require deny-all phrasing, not bare namespace names: `openshift-ingress`
+    # etc. appear all over the notes and over-match.
+    patterns:
+      - 'deny-by-default'
+      - 'default deny-all'
+      - 'denies all ingress and egress'
+      - 'default `?NetworkPolicy`? objects?'
+    topologies: []
+    recommended_action: mcc-change
+    explanation: >
+      4.22 adds CVO/operator-managed default NetworkPolicy objects to
+      openshift-dns, openshift-ingress and openshift-cluster-version that operate
+      deny-by-default. Any managed-cluster-config/add-on/sidecar pod (not host-
+      networked) running in those namespaces has its traffic silently blocked on
+      upgrade -- same new-default-object collision class as itn-2026-00265.
+    provenance:
+      - "4.22 §1.3.11 Networking; §1.3.3 Cluster Version Operator"
+
+  - id: olm-v1-default-catalogs
+    risk_type: default-cr-conflict
+    title: "OLM v1 enabled by default adds default ClusterCatalog CRs"
+    severity: medium
+    patterns:
+      - 'OLM v1 is now enabled by default'
+      - 'enabled by default for OLM v1'
+      - 'ClusterCatalog'
+      - 'ClusterExtension'
+      - 'default Red Hat Operator catalogs'
+    topologies: []
+    recommended_action: mcc-change
+    explanation: >
+      On upgrade to 4.18 OLM v1 becomes a default-enabled capability and creates
+      new default cluster-scoped ClusterCatalog CRs. For ROSA/OSD these default
+      operator catalogs can collide with managed-cluster-config OperatorHub /
+      catalog-source management.
+    provenance:
+      - "4.18 §1.3.4.1 Operator Lifecycle Manager (OLM) v1 (GA)"
+
+  - id: new-default-sccs
+    risk_type: default-cr-conflict
+    title: "New default SecurityContextConstraints added (reserved names)"
+    severity: medium
+    patterns:
+      - 'restricted-v3'
+      - 'nested-container'
+      - 'hostmount-anyuid-v2'
+    topologies: []
+    recommended_action: mcc-change
+    explanation: >
+      4.20 ships new default cluster-scoped SCCs (restricted-v3, nested-container,
+      hostmount-anyuid-v2). These reserved names can collide with SCCs shipped by
+      managed-cluster-config/Hive or created by customers.
+    provenance:
+      - "4.20 §1.3.15 Nodes (Linux user namespace support GA)"
+
+  # ──────────────────────── signature-requirement ────────────────────────
+
+  - id: sigstore-signature-verification
+    risk_type: signature-requirement
+    title: "Default sigstore/CRI-O signature verification breaks unsigned/mirrored pulls"
+    severity: high
+    patterns:
+      - 'sigstore'
+      - 'Sigstore signature'
+      - 'cosign'
+      - 'signature verification'
+      - 'automatically verify the Sigstore signature'
+      - 'A signature was required, but no signature exists'
+    topologies: []
+    recommended_action: sop
+    explanation: >
+      Sigstore image-signature enforcement rolled out from TP (4.17 policy.json /
+      release-image .sig) to GA (4.20) to default-on via the `openshift` CIP (4.21
+      CRI-O) and RHCOS image pivots (4.22). On disconnected/mirrored clusters
+      where signatures were not mirrored, future CVO/node pulls can fail after
+      upgrade -- breaking existing clusters with no customer action.
+    provenance:
+      - "4.17 §1.3.22.2 Sigstore image verification (TP); OCPBUGS-52313 node unavailable"
+      - "4.20 §1.3.15 Nodes (sigstore ClusterImagePolicy/ImagePolicy GA, config.openshift.io/v1)"
+      - "4.21 §1.3.14 Nodes / OCPBUGS-70297 (CRI-O verifies on pull by default)"
+      - "4.22 OCPBUGS-122961 (RHCOS pivot `rpm-ostree rebase` signature error)"
+
+  - id: disconnected-mirror-oci-signature-requirement
+    risk_type: signature-requirement
+    title: "Disconnected upgrade requires mirrored Sigstore signatures + OCI registry"
+    severity: high
+    patterns:
+      - 'requires `?Sigstore`? signatures to be present'
+      - 'OCI-compatible registry'
+      - 'image mirrors must be hosted'
+      - 'Docker v2 registries'
+    topologies: []
+    recommended_action: fleet-comms
+    explanation: >
+      A 4.20 MCO guard (OCPBUGS-73884) warns disconnected operators in advance
+      that 4.21 requires Sigstore signatures present in the payload and mirrors
+      hosted on an OCI-compatible registry (Docker v2 being phased out).
+      Disconnected/mirror-based managed clusters that upgrade without re-mirroring
+      hit upgrade failures from missing cryptographic metadata.
+    provenance:
+      - "4.20 §1.9 Asynchronous errata (OCPBUGS-73884 MCO guard)"
+
+  - id: sha1-certificate-rejection
+    risk_type: signature-requirement
+    title: "SHA-1 certificates rejected by HAProxy break existing routes"
+    severity: high
+    patterns:
+      - 'SHA-1 certificates no longer supported'
+      - 'routes that use SHA-1 certificates'
+    topologies: []
+    recommended_action: fleet-comms
+    explanation: >
+      4.16 rejects SHA-1 certificate chains in HAProxy; both existing and new
+      routes using SHA-1 certs stop functioning immediately after upgrade, with no
+      customer action required to trigger the outage. SREs should pre-scan the
+      fleet and warn affected customers.
+    provenance:
+      - "4.16 §1.4.2 SHA-1 certificates no longer supported for use with HAProxy"
+
+  - id: kubelet-secret-pulled-images
+    risk_type: signature-requirement
+    title: "KubeletEnsureSecretPulledImages default re-auth can fail cached-image pods"
+    severity: medium
+    patterns:
+      - 'KubeletEnsureSecretPulledImages'
+      - 're-authenticate with the container registry'
+      - 'imagePullCredentialsVerificationPolicy'
+    topologies: []
+    recommended_action: fleet-comms
+    explanation: >
+      4.22 enables the KubeletEnsureSecretPulledImages feature gate by default, so
+      the kubelet re-verifies registry credentials before deploying pods from
+      cached images. Multi-tenant workloads that relied on cached images without
+      valid pull secrets can start failing on existing clusters after upgrade.
+    provenance:
+      - "4.22 §1.3.12 Nodes"
+
+  # ──────────────────────────── upgrade-blocker ───────────────────────────
+
+  - id: upgradeable-false-condition
+    risk_type: upgrade-blocker
+    title: "New Upgradeable=False condition can block fleet upgrades"
+    severity: high
+    patterns:
+      - 'Upgradeable\s*(=|is)\s*`?False`?'
+      - 'marks the cluster as not updatable'
+      - 'cluster is not upgradeable'
+      - 'the upgrade (is|will be) blocked'
+      - 'blocks cluster updates'
+    topologies: []
+    recommended_action: fleet-comms
+    explanation: >
+      Catch-all for any new Upgradeable=False trigger. Observed causes include
+      reserved Prometheus externalLabels (4.19), the default `openshift` CIP
+      conflict (4.21), boot-image skew (4.22) and the SELinux mount readiness
+      gate (5.0). Any such condition halts upgrades across still-supported and EOL
+      minors until remediated/acknowledged.
+    provenance:
+      - "4.19 OCPBUGS-67003 (reserved Prometheus externalLabels)"
+      - "4.21 default CIP conflict; 4.22 boot-image skew; 5.0 SELinux readiness"
+
+  - id: admin-ack-kube-api-removal-gate
+    risk_type: admin-ack-gap
+    title: "Required administrator acknowledgment gates the minor upgrade"
+    severity: high
+    patterns:
+      - 'Required administrator acknowledgment'
+      - 'manual acknowledgment before the cluster can be updated'
+      - 'administrator acknowledgment before (they|the cluster) can be updated'
+      - 'admin-acks'
+      - 'ack-4\.\d+-kube-1\.\d+-api-removals'
+    topologies: []
+    recommended_action: ack
+    explanation: >
+      Each minor whose Kubernetes bump removes GA APIs gates the upgrade on the
+      admin-acks ConfigMap (4.15->4.16 k8s 1.29, 4.18->4.19 k8s 1.32, 4.19->4.20).
+      For ROSA/OSD this ack must be pre-staged by SRE in managed-cluster-config
+      (deploy/osd-cluster-acks/ocp/<minor>) -- this repo's CHECK #5. A missing ack
+      blocks the whole fleet's upgrade.
+    provenance:
+      - "4.16 §1.3.2.9 (4.15->4.16); 4.19 §1.3.11.11 (4.18->4.19); 4.20 §1.3 (4.19->4.20)"
+
+  - id: removed-kubernetes-api
+    risk_type: upgrade-blocker
+    title: "Removed Kubernetes APIs block upgrade until manifests migrate"
+    severity: high
+    patterns:
+      - 'removed the following (deprecated )?(Kubernetes )?APIs'
+      - 'APIs removed from Kubernetes 1\.\d+'
+      - 'flowcontrol\.apiserver\.k8s\.io/v1beta[0-9]'
+      - 'admissionregistration\.k8s\.io/v1beta1'
+      - 'Deprecated API Migration Guide'
+    topologies: []
+    recommended_action: mcc-change
+    explanation: >
+      GA Kubernetes API removals underlie the admin-ack gates. FlowSchema /
+      PriorityLevelConfiguration v1beta2 (k8s 1.29/4.16) and v1beta3 (k8s 1.32/
+      4.19), and admissionregistration v1beta1 webhook/policy APIs (4.20), are
+      removed. Managed/Hive-shipped or customer manifests still on the removed
+      versions break after upgrade -- scan and migrate before the upgrade lands.
+    provenance:
+      - "4.16 §1.5.14.10; 4.19 §1.5.13.3; 4.20 §1.5.12 Removed Kubernetes APIs"
+
+  - id: future-kubernetes-api-removal-notice
+    risk_type: upgrade-blocker
+    title: "Advance notice that the next minor removes Kubernetes APIs"
+    severity: medium
+    patterns:
+      - 'Future Kubernetes API removals'
+      - 'next minor release .{0,40}expected to use Kubernetes'
+      - 'Kubernetes 1\.\d+ removed a deprecated API'
+    topologies: []
+    recommended_action: ack
+    explanation: >
+      Release notes frequently flag that the NEXT minor's Kubernetes bump will
+      remove APIs and require an admin-ack. Surfacing this lets SRE confirm no
+      fleet/managed/customer workloads use the soon-removed APIs before the next
+      upgrade is offered.
+    provenance:
+      - "4.18 §1.5.15.1 Future Kubernetes API removals"
+
+  - id: cgroup-v1-removed
+    risk_type: upgrade-blocker
+    title: "cgroup v1 removed; clusters must move to cgroup v2 before upgrade"
+    severity: high
+    patterns:
+      - 'cgroup v1 .{0,20}removed'
+      - 'must configure cgroup v2 before you can upgrade'
+    topologies: []
+    recommended_action: fleet-comms
+    explanation: >
+      4.19 removes cgroup v1. Any fleet cluster still on cgroup v1 cannot upgrade
+      and all workloads must be cgroup v2 compatible; older/EOL managed clusters
+      are the exposure.
+    provenance:
+      - "4.19 §1.5.13.1 cgroup v1 has been removed"
+
+  - id: network-plugin-removed
+    risk_type: upgrade-blocker
+    title: "OpenShift SDN removed; OVN-Kubernetes migration required to upgrade"
+    severity: high
+    patterns:
+      - 'OpenShiftSDNConfigured'
+      - 'OpenShift SDN network plugin'
+      - 'migrat\w+ (from OpenShiftSDN )?to OVN-Kubernetes'
+      - 'SDN network plugin .{0,40}(no longer supported|blocks future major upgrades)'
+    topologies: ["Classic", "OSD GCP", "OSD AWS"]
+    recommended_action: fleet-comms
+    explanation: >
+      OpenShift SDN blocks future major upgrades in 4.16 (CNO Upgradeable=False,
+      reason OpenShiftSDNConfigured) and is removed in 4.17/4.18. Legacy ROSA
+      Classic / OSD clusters still on SDN must migrate to OVN-Kubernetes first;
+      the SDN->OVN live migration itself is removed in 4.17, so migration must
+      happen on 4.16 or earlier. HCP is always OVN and is unaffected.
+    provenance:
+      - "4.16 §1.3.9.4; 4.17 §1.5.13.2; 4.18 §1.5.6"
+
+  - id: selinux-mount-readiness-gate
+    risk_type: upgrade-blocker
+    title: "SELinux mount-option default gates the next upgrade (readiness alert)"
+    severity: high
+    patterns:
+      - 'SELinuxMountGAReadiness'
+      - 'SELinux mount option'
+      - 'seLinuxChangePolicy'
+      - 'SELinux-related conflicts'
+    topologies: []
+    recommended_action: sop
+    explanation: >
+      4.20 turns on SELinux-conflict reporting by default; 5.0 ships recursive
+      relabeling by default and 5.1 switches to the mount-option default. The
+      SELinuxMountGAReadinessWorkloadsDetected alert sets the cluster non-
+      upgradeable, so managed clusters with conflicting workloads block the 5.0->
+      5.1 hop unless SRE remediates or opts pods/namespaces out.
+    provenance:
+      - "4.20 §1.3.23 Storage; 5.0 §1.3.17 Storage (upcoming SELinux mount default)"
+
+  - id: boot-image-management-default-ack
+    risk_type: admin-ack-gap
+    title: "Default boot-image management requires acknowledge/opt-out before upgrade"
+    severity: medium
+    patterns:
+      - 'oot image management is now (the )?default'
+      - 'you must (opt-out of this default behavior|acknowledge this change)'
+      - 'boot images .{0,30}automatically updated'
+    topologies: []
+    recommended_action: ack
+    explanation: >
+      Boot-image management becomes a default behavior (4.19 AWS/GCP; 4.22 Azure/
+      vSphere) and requires a pre-upgrade acknowledge-or-opt-out decision. AWS
+      (ROSA) and GCP (OSD) are in scope at 4.19; confirm the fleet's decision is
+      staged before the upgrade.
+    provenance:
+      - "4.19 §1.3.12.3 (GCP/AWS); 4.22 §1.3.9 (Azure/vSphere)"
+
+  - id: haproxy-version-preflight-block
+    risk_type: upgrade-blocker
+    title: "Pinned unsupported spec.haproxyVersion preflight blocks cluster update"
+    severity: low
+    patterns:
+      - 'preflight check blocks the cluster update'
+      - 'spec\.haproxyVersion'
+    topologies: []
+    recommended_action: sop
+    explanation: >
+      5.0 adds an update-time preflight on IngressController spec.haproxyVersion;
+      if set to a version the target release drops, the update is hard-blocked
+      until the field is unset/changed. Relevant where SRE pinned an HAProxy
+      version to defer router behavior changes.
+    provenance:
+      - "5.0 §1.3.8 Networking (selectable HAProxy versions)"
+
+  - id: package-based-rhel-removed
+    risk_type: upgrade-blocker
+    title: "Package-based RHEL compute nodes removed before upgrade"
+    severity: low
+    patterns:
+      - 'Package-based RHEL compute'
+      - 'RHEL worker nodes, which are no longer supported'
+    topologies: []
+    recommended_action: fleet-comms
+    explanation: >
+      4.19 removes package-based RHEL worker support. ROSA/OSD are RHCOS-only so
+      this is largely N/A, but confirm no RHEL nodes exist in the fleet before
+      upgrade.
+    provenance:
+      - "4.19 §1.5.13.2 Package-based RHEL compute machines"
+
+  - id: monitoring-api-removed
+    risk_type: upgrade-blocker
+    title: "Alertmanager v1 API removed; integrations calling it break"
+    severity: low
+    patterns:
+      - 'Alertmanager v1 API'
+      - 'alertmanager-main /api/v1/'
+      - 'api/v1/alerts'
+    topologies: []
+    recommended_action: fleet-comms
+    explanation: >
+      4.17 removes the Alertmanager v1 API. Any managed-monitoring tooling, SOPs,
+      or customer integrations still calling alertmanager-main /api/v1/ endpoints
+      silently break after a cluster reaches 4.17.
+    provenance:
+      - "4.17 §1.5.13.4 / §1.5.6 Monitoring"
+
+  - id: eus-cert-manager-image-based-upgrade-unsupported
+    risk_type: upgrade-blocker
+    title: "EUS-to-EUS image-based upgrade unsupported with cert-manager installed"
+    severity: medium
+    patterns:
+      - 'image-based upgrades are not supported'
+      - 'EUS\)? to EUS image-based upgrade'
+    topologies: []
+    recommended_action: sop
+    explanation: >
+      4.22 documents that Extended Update Support (EUS) to EUS image-based
+      upgrades are not supported on clusters with cert-manager installed. Managed
+      or customer clusters running cert-manager cannot use that upgrade path until
+      resolved -- relevant to EUS fleet upgrade planning.
+    provenance:
+      - "4.22 Known issues (EUS-to-EUS image-based upgrade + cert-manager)"
+
+  # ─────────────────────── version-skew-enforcement ───────────────────────
+
+  - id: boot-image-skew-enforcement
+    risk_type: version-skew-enforcement
+    title: "Boot-image skew enforcement blocks updates on stale boot images"
+    severity: high
+    patterns:
+      - 'boot image skew'
+      - 'boot image version skew is detected'
+      - 'disable boot image skew enforcement'
+    topologies: ["Classic", "OSD GCP", "OSD AWS"]
+    recommended_action: sop
+    explanation: >
+      4.22's MCO hard-blocks updates when node boot images are too old. Managed
+      ROSA/OSD fleets with stale boot images can have upgrades gated without
+      customer action, until the boot image is updated or enforcement disabled.
+    provenance:
+      - "4.22 §1.3.9 Machine Config Operator"
+
+  - id: prometheus-v3-default
+    risk_type: version-skew-enforcement
+    title: "Default Prometheus v2->v3 can break alerting/recording rules"
+    severity: medium
+    patterns:
+      - 'Prometheus v3 upgrade'
+      - 'transitioning from v2 to v3'
+      - 'Alertmanager v1 API are no longer supported'
+      - 'normalized during ingestion'
+    topologies: []
+    recommended_action: mcc-change
+    explanation: >
+      4.19 defaults to Prometheus v3, which silently changes behavior of
+      PrometheusRules referencing integer label values (e.g. le="10") and drops
+      Alertmanager v1 API support. Directly affects managed-cluster-config-shipped
+      alert rules and this repo's CHECK #10 (critical alerts).
+    provenance:
+      - "4.19 §1.3.14.3 Prometheus v3 upgrade"
+
+  - id: haproxy-router-default-validation
+    risk_type: version-skew-enforcement
+    title: "Default router HAProxy 3.2.22 tightens request validation"
+    severity: medium
+    patterns:
+      - 'HAProxy 3\.2\.22'
+      - 'behavior changes can affect applications'
+      - 'HTTP `?400`?'
+    topologies: []
+    recommended_action: fleet-comms
+    explanation: >
+      On 4.22->5.0 the default router jumps 2.8.18 -> 3.2.22, tightening Host-
+      header/target validation and changing keep-alive/passthrough behavior with
+      no customer action. Customer routes/apps across HCP, Classic and OSD that
+      relied on lax parsing can break after a routine fleet upgrade.
+    provenance:
+      - "5.0 §1.3.8 Networking (HAProxy 3.2.22)"
+
+  - id: runc-deprecated-crun-required
+    risk_type: version-skew-enforcement
+    title: "runC deprecated; nodes need crun to update to RHCOS 10.2"
+    severity: medium
+    patterns:
+      - 'runC is deprecated'
+      - 'runC container runtime'
+      - 'RHCOS 10\.2'
+      - 'mixture of RHCOS 9\.x and 10\.2'
+    topologies: []
+    recommended_action: sop
+    explanation: >
+      After 4.x->5.0, a cluster still on the runC runtime cannot move nodes to
+      RHCOS 10.2, and mixed RHCOS 9.x/10.2 is unsupported. Any managed cluster not
+      already on crun needs a runtime migration before node images can update.
+    provenance:
+      - "5.0 §1.3.12 RHCOS (RHEL 10.2)"
+
+  - id: nlb-aws-proxy-protocol-v2
+    risk_type: version-skew-enforcement
+    title: "AWS NLB default PROXY protocol v2 changes client-IP preservation"
+    severity: medium
+    patterns:
+      - 'native client IP preservation'
+      - 'OCPBUGS-63219'
+      - 'PROXY protocol'
+    topologies: ["Classic", "OSD AWS"]
+    recommended_action: fleet-comms
+    explanation: >
+      5.0 changes the default AWS Network Load Balancer behavior around PROXY
+      protocol v2, altering how client source IPs are preserved. ROSA Classic /
+      OSD AWS apps or ingress configs that depend on the previous client-IP
+      handling can break after a routine upgrade with no customer action.
+      (Added after comparing against the AI run; OCPBUGS-63219.)
+    provenance:
+      - "5.0 Fixed issues - Networking (OCPBUGS-63219)"
+
+  - id: numa-secondary-scheduler-image-validation
+    risk_type: version-skew-enforcement
+    title: "NUMA Resources Operator validates secondary scheduler image on upgrade"
+    severity: low
+    patterns:
+      - 'NUMA Resources Operator'
+      - 'secondary scheduler image'
+      - 'NUMAResourcesOperator'
+    topologies: ["Classic", "OSD AWS", "OSD GCP"]
+    recommended_action: sop
+    explanation: >
+      5.0 adds secondary-scheduler image validation to the NUMA Resources
+      Operator; clusters using it (telco/performance workloads) can see the NUMA
+      scheduler degrade on upgrade until the image reference is corrected.
+      Opt-in operator, so low severity. (Added after comparing against the AI run.)
+    provenance:
+      - "5.0 Notable technical changes - NUMA Resources Operator"
+
+  - id: aws-nlb-type-annotation-immutable
+    risk_type: version-skew-enforcement
+    title: "AWS NLB type annotation is immutable; changing LB type recreates service"
+    severity: low
+    patterns:
+      - 'Immutable AWS Network Load Balancer'
+      - 'annotation is immutable for existing services'
+    topologies: ["Classic", "OSD AWS"]
+    recommended_action: sop
+    explanation: >
+      The AWS load-balancer-type annotation is immutable for existing Services; to
+      change the LB type the Service must be recreated. An operational gotcha for
+      ROSA Classic / OSD AWS when migrating LB types on existing clusters.
+    provenance:
+      - "4.22 Networking (immutable AWS NLB type annotation)"
+
+  - id: mco-certificate-rotation
+    risk_type: version-skew-enforcement
+    title: "MCS CA relocated; immediate certificate rotation on update"
+    severity: low
+    patterns:
+      - 'machine-config-server-ca'
+      - 'root-ca configmap is no longer used'
+      - 'immediate certificate rotation'
+    topologies: []
+    recommended_action: sop
+    explanation: >
+      On update to 4.19 the MCS CA bundle moves namespaces and immediately
+      rotates. Automatic for machineset-based ROSA/OSD, but non-machineset
+      clusters require manual rotation -- worth an SOP note for the fleet.
+    provenance:
+      - "4.19 §1.3.12.4 Changes to the Machine Config Operator certificates"
+
+  # ───────────────────────── default-behavior-change ──────────────────────
+
+  - id: legacy-sa-token-secrets-removed
+    risk_type: default-behavior-change
+    title: "Legacy service-account token secrets no longer auto-generated"
+    severity: medium
+    patterns:
+      - 'Legacy service account API token secrets are no longer generated'
+      - 'legacy service account API token secret is no longer generated'
+    topologies: []
+    recommended_action: fleet-comms
+    explanation: >
+      From 4.16, with the integrated image registry enabled, a long-lived
+      dockercfg/token Secret is no longer created per ServiceAccount. Managed
+      tooling, add-ons, or customer automation assuming that Secret exists can
+      break; new SAs only get auto-refreshed bound tokens.
+    provenance:
+      - "4.16 §1.4.7 Legacy service account API token secrets"
+
+  - id: monitoring-component-removed
+    risk_type: default-behavior-change
+    title: "prometheus-adapter / dedicatedServiceMonitors removed from monitoring"
+    severity: medium
+    patterns:
+      - 'Prometheus Adapter component for core platform monitoring has been removed'
+      - 'dedicated service monitors feature .{0,30}has been removed'
+      - 'dedicatedServiceMonitors'
+    topologies: []
+    recommended_action: mcc-change
+    explanation: >
+      4.16 fully removes prometheus-adapter (replaced by Metrics Server) and the
+      dedicatedServiceMonitors feature. Any managed-cluster-config/managed
+      monitoring config still setting these is silently ignored after upgrade, so
+      the managed config should be scrubbed to avoid drift/alerting gaps.
+    provenance:
+      - "4.16 §1.5.14.5 / §1.5.14.6"
+
+  - id: gce-pd-topology-rejection
+    risk_type: default-behavior-change
+    title: "In-tree GCE PD PVs without topology rejected after upgrade"
+    severity: medium
+    patterns:
+      - 'PersistentVolumeLabel'
+      - 'in-tree Google Compute Engine'
+      - 'GCE .{0,20}persistent disk'
+    topologies: ["OSD GCP"]
+    recommended_action: sop
+    explanation: >
+      4.17 kube-apiserver stops getting a cloud config object, so the
+      PersistentVolumeLabel admission plugin rejects in-tree GCE PD PVs lacking
+      correct topology labels. Existing OSD GCP stateful workloads can fail to
+      bind volumes after upgrade.
+    provenance:
+      - "4.17 §1.5.12.3 kube-apiserver no longer gets a valid cloud configuration"
+
+  - id: tls12-rsa-cipher-removed
+    risk_type: default-behavior-change
+    title: "TLS 1.2 RSA cipher suites removed from custom TLS profiles"
+    severity: low
+    patterns:
+      - 'TLS_RSA_WITH_AES'
+      - 'TLS 1\.2 cipher'
+    topologies: []
+    recommended_action: mcc-change
+    explanation: >
+      4.17 drops several TLS 1.2 RSA cipher suites from custom TLS profiles. If
+      managed-cluster-config (or a customer) pins a custom apiserver/ingress TLS
+      profile using the removed ciphers, they are silently dropped after upgrade
+      -- a potential connectivity/compliance surprise.
+    provenance:
+      - "4.17 §1.5.13.1 Removed support for TLS 1.2 custom profile ciphers"

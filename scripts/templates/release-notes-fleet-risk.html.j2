@@ -248,7 +248,7 @@
     <!-- ═══════════ HEADER ═══════════ -->
     <div class="report-header">
         <h1>OCP {{ version | e }} Release Notes Fleet Risk Analysis</h1>
-        <p class="subtitle">AI-powered analysis for ROSA/OSD fleet impact • Generated: {{ timestamp | e }}{% if status %} • Status: {{ status | e }}{% endif %}</p>
+        <p class="subtitle">Deterministic release-notes risk-catalog scan for ROSA/OSD fleet impact • Generated: {{ timestamp | e }}{% if status %} • Status: {{ status | e }}{% endif %}</p>
     </div>
 
 
@@ -297,11 +297,17 @@
     {% if findings.error %}
     <div class="error-box">
         <strong>❌ Analysis Error:</strong> {{ findings.error | e }}
-        <p style="margin-top: 10px;">The analysis did not complete, so no fleet risk conclusion can be drawn. Verify Google Cloud Vertex AI access (GOOGLE_CLOUD_PROJECT and application-default credentials) and the OCM login, then re-run.</p>
+        <p style="margin-top: 10px;">The scan did not complete, so no fleet risk conclusion can be drawn. Verify network access to docs.redhat.com and the risk-rule catalog, then re-run.</p>
     </div>
     {% endif %}
 
     <h2>Findings ({{ findings.findings | length }})</h2>
+    {% if findings.rules_evaluated is not none %}
+    <p class="subtitle" style="margin: -6px 0 12px;">
+        Deterministic catalog scan: {{ findings.rules_evaluated }} known risk rules evaluated.
+        A clean result means no catalogued risk matched — not that no risk exists.
+    </p>
+    {% endif %}
 
     {% if findings.findings %}
         {% for finding in findings.findings %}

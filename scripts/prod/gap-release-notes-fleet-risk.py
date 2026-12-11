@@ -1,31 +1,33 @@
 #!/usr/bin/env python3
-"""Release Notes Fleet Risk Analysis - AI-powered fleet risk detection
+"""Release Notes Fleet Risk Analysis - deterministic (non-AI) fleet risk detection
 
-Analyzes OCP release notes for ROSA/OSD fleet risks, addressing the gap exposed
-by incident itn-2026-00265 (version-skew enforcement, default CRs, upgrade blockers).
+Scans OCP release notes for known ROSA/OSD fleet-risk patterns, addressing the
+gap exposed by incident itn-2026-00265 (default CRs, version-skew enforcement,
+signature requirements, upgrade blockers, admin-ack gates).
+
+How it works (no AI / LLM):
+    - Fetches the official release notes from docs.redhat.com (public).
+    - Regex-matches a curated catalog of known fleet-risk rules
+      (scripts/prod/release-notes-risk-rules.yaml) against the page text.
+    - Overlays the live ROSA/OSD fleet (OCM) so each finding is mapped to the
+      versions/topologies still running.
+
+Scope / limitation:
+    The catalog catches KNOWN risk classes deterministically and reproducibly,
+    with zero false CI failures. It does NOT "comprehend" novel release-note
+    prose the way an LLM would -- absence of findings means "no catalogued risk
+    matched", not "no risk". Teach the scanner a new class by adding a rule to
+    the YAML catalog; no code change is needed.
 
 Prerequisites:
-    # 0. Install Python dependencies
+    # Install Python dependencies
     pip install -r requirements.txt
 
-    # 1. Authenticate to Google Cloud (Claude on Vertex AI)
-    gcloud auth application-default login
-    export GOOGLE_CLOUD_PROJECT="your-project-id"
-
-    # 2. Log in to OCM (live fleet inventory)
+    # (Optional) Log in to OCM for the live fleet overlay
     ocm login --use-auth-code
 
 Usage:
-    # Manual execution (after completing prerequisites above)
     python3 scripts/prod/gap-release-notes-fleet-risk.py --version 5.0
-
-    # Non-interactive execution (e.g. scheduled job) with a service account
-    # instead of an interactive gcloud login
-    export GOOGLE_CLOUD_PROJECT="your-project-id"
-    export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account.json"
-    python3 scripts/prod/gap-release-notes-fleet-risk.py --version 5.0
-
-    # Analyze against a static fleet estimate when OCM is unavailable
     python3 scripts/prod/gap-release-notes-fleet-risk.py --version 5.0 --allow-static-fleet
 
 Exit codes:
@@ -34,10 +36,10 @@ Exit codes:
 Related:
     - Ticket: ROSAENG-66061
     - Incident: itn-2026-00265
-    - ITN Action: ROSAENG-65962 (AI-accelerated MC upgrade review)
 """
 
 import argparse
+import bisect
 import json
 import os
 import re
@@ -57,6 +59,17 @@ DOCS_HOST = 'docs.redhat.com'
 DOCS_URL_PREFIX = f'https://{DOCS_HOST}/'
 ALLOWED_SEVERITIES = ('high', 'medium', 'low')
 SEVERITY_RANK = {'high': 0, 'medium': 1, 'low': 2}
+
+# Default risk-rule catalog lives next to this script.
+DEFAULT_RULES_FILE = Path(__file__).parent / 'release-notes-risk-rules.yaml'
+
+# Numbered Red Hat release-note headings, e.g. "1.3.14. Nodes".
+HEADING_RE = re.compile(r'^\d+(?:\.\d+){1,5}\.?\s+\S')
+
+# Sections that describe resolved problems, not forward risks. Matches under
+# these headings are skipped so a "Before this update ... was fixed" entry is not
+# reported as a live fleet risk.
+EXCLUDED_SECTION_RE = re.compile(r'fixed issues|bug fixes', re.IGNORECASE)
 
 
 def version_sort_key(version):
@@ -101,7 +114,10 @@ def fetch_release_notes_https(version):
         version: OCP version (e.g., '5.0', '4.22')
 
     Returns:
-        str: Release notes text content
+        tuple: (text, heading_set)
+            text: Release notes text content (newline-separated)
+            heading_set: set of heading strings found on the page (for section
+                         attribution during scanning)
 
     Raises:
         RuntimeError: If the page cannot be fetched, is served from another host,
@@ -159,6 +175,13 @@ def fetch_release_notes_https(version):
     for tag in soup(["script", "style"]):
         tag.decompose()
 
+    # Collect headings for section attribution before flattening.
+    heading_set = {
+        h.get_text(' ', strip=True)
+        for h in soup.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
+        if h.get_text(strip=True)
+    }
+
     # Get text content
     text = soup.get_text(separator='\n', strip=True)
 
@@ -169,7 +192,7 @@ def fetch_release_notes_https(version):
         )
 
     log_success(f"Fetched {len(text)} characters of release notes")
-    return text
+    return text, heading_set
 
 
 def get_eol_versions():
@@ -395,103 +418,179 @@ def get_static_fleet_inventory():
     }
 
 
-def build_analysis_prompt(release_notes, fleet_data, version):
-    """Build structured prompt for Claude API analysis.
+def unavailable_fleet_inventory():
+    """Minimal fleet dict used when the live inventory is unavailable.
 
-    Args:
-        release_notes: Release notes text
-        fleet_data: Fleet inventory dict
-        version: OCP version being analyzed
+    The deterministic scan still runs (it does not depend on fleet data); the
+    overlay just has no versions/topologies to map findings onto.
+    """
+    return {
+        'versions': [], 'by_topology': {}, 'eol_versions': [], 'eol_known': False,
+        'topologies': [], 'cluster_count': 'unknown',
+        'source': 'inventory-unavailable', 'api_url': get_ocm_api_url(),
+        'note': ('Live fleet inventory unavailable (OCM). Findings are not mapped '
+                 'to fleet versions/topologies. Run "ocm login" or pass '
+                 '--allow-static-fleet for a static estimate.')
+    }
+
+
+def load_risk_rules(rules_file):
+    """Load and compile the deterministic risk-rule catalog.
 
     Returns:
-        str: Prompt for Claude API
+        list of (rule_dict, [compiled_regex, ...]) tuples.
+
+    Raises:
+        RuntimeError: if the catalog is missing, invalid YAML, has a bad regex,
+                      or contains no usable rules.
     """
-    # Truncate release notes if too long (Claude has ~200k token context)
-    max_chars = 400000  # ~100k tokens
-    if len(release_notes) > max_chars:
-        log_warning(f"Truncating release notes from {len(release_notes)} to {max_chars} chars")
-        release_notes = release_notes[:max_chars]
+    try:
+        import yaml
+    except ImportError as e:
+        raise RuntimeError(
+            "PyYAML not installed. Run: pip install -r requirements.txt"
+        ) from e
 
-    # Build topology breakdown text
-    topology_info = []
-    for topo, versions in fleet_data.get('by_topology', {}).items():
-        if versions:
-            topology_info.append(f"  - {topo}: {', '.join(versions)}")
-    topology_text = '\n'.join(topology_info) if topology_info else "  (No topology data available)"
+    try:
+        with open(rules_file, encoding='utf-8') as fh:
+            data = yaml.safe_load(fh) or {}
+    except FileNotFoundError as e:
+        raise RuntimeError(f"Risk rule catalog not found: {rules_file}") from e
+    except yaml.YAMLError as e:
+        raise RuntimeError(f"Risk rule catalog is not valid YAML: {e}") from e
 
-    eol_known = fleet_data.get('eol_known', True)
-    eol_text = (', '.join(fleet_data.get('eol_versions', []))
-                if eol_known else 'unknown (EOL source unavailable)')
+    compiled = []
+    for rule in (data.get('rules') or []):
+        if not isinstance(rule, dict):
+            continue
+        patterns = rule.get('patterns') or []
+        try:
+            regexes = [re.compile(p, re.IGNORECASE) for p in patterns]
+        except re.error as e:
+            raise RuntimeError(
+                f"Rule {rule.get('id')!r} has an invalid regex: {e}"
+            ) from e
+        if not regexes:
+            continue
+        compiled.append((rule, regexes))
 
-    prompt = f"""You are analyzing OpenShift Container Platform {version} release notes for ROSA/OSD fleet risks.
+    if not compiled:
+        raise RuntimeError(f"Risk rule catalog has no usable rules: {rules_file}")
 
-INCIDENT CONTEXT (what to look for):
-Based on incident itn-2026-00265, we need to detect these risk patterns:
+    log_success(f"Loaded {len(compiled)} risk rules from {rules_file}")
+    return compiled
 
-1. **Default/Reserved CRs**: CVO-managed CRs with reserved names that could conflict with customer/managed objects
-   - Example: ClusterImagePolicy named 'openshift' (caused itn-2026-00265)
 
-2. **Version-Skew Enforcement**: Policies enforced by newer systems on older workloads
-   - Example: 4.22 MC enforcing signature verification on 4.16 HCP images
-   - Applies to: HyperShift MC <-> HCP, Hive <-> provisioned clusters
+def _build_line_index(text, heading_set):
+    """Build (start_offset, is_heading, line_text) tuples for section lookup."""
+    spans = []
+    pos = 0
+    for line in text.split('\n'):
+        stripped = line.strip()
+        is_heading = bool(stripped) and (
+            stripped in heading_set or HEADING_RE.match(stripped) is not None
+        )
+        spans.append((pos, is_heading, stripped))
+        pos += len(line) + 1  # +1 for the stripped '\n'
+    return spans
 
-3. **Signature Verification Requirements**: Image signing, registry, mirror changes
-   - Example: cosign/sigstore verification, OCI format requirements
 
-4. **Upgrade-Blocking Conditions**: New Upgradeable=False triggers or conditions
-   - Example: SELinuxMountGAReadinessWorkloadsDetected blocking 5.0->5.1
+def _nearest_heading(spans, starts, offset):
+    """Return the nearest heading at or before `offset` (else 'Release notes')."""
+    idx = bisect.bisect_right(starts, offset) - 1
+    for j in range(min(idx, len(spans) - 1), -1, -1):
+        if spans[j][1]:
+            return spans[j][2].replace('\xa0', ' ')
+    return 'Release notes'
 
-5. **Admin-Ack Gaps**: Upstream OCP gates that excluded ROSA/OSD topologies
-   - Example: OCPBUGS-73884 added ack for standalone, excluded HyperShift MC path
 
-FLEET CONTEXT:
-- Versions still running: {', '.join(fleet_data.get('versions', []))}
-- BY TOPOLOGY:
-{topology_text}
-- EOL versions: {eol_text}
-- Total clusters: {fleet_data.get('cluster_count', 'unknown')}
-- Fleet data source: {fleet_data.get('source', 'unknown')}
+def _line_bounds(text, match):
+    """Return (start, end) offsets of the line containing `match`."""
+    start = text.rfind('\n', 0, match.start()) + 1
+    end = text.find('\n', match.end())
+    if end == -1:
+        end = len(text)
+    return start, end
 
-RELEASE NOTES:
-{release_notes}
 
-OUTPUT FORMAT (strict JSON only, no markdown fence):
-{{
-  "findings": [
-    {{
-      "risk_type": "version-skew-enforcement | default-cr-conflict | upgrade-blocker | signature-requirement | admin-ack-gap",
-      "title": "Brief title (max 80 chars)",
-      "severity": "high | medium | low",
-      "affected_versions": ["4.16.0-4.16.14", "4.17.*"],
-      "topologies": ["HCP", "Classic", "OSD GCP", "OSD AWS"],
-      "source_quote": "Direct quote from release notes (200 chars max)",
-      "source_section": "Section header where found",
-      "source_url": "{canonical_release_notes_url(version)}",
-      "recommended_action": "ack | mcc-change | sop | fleet-comms | no-op",
-      "explanation": "Why this is a risk for ROSA/OSD fleet (3-4 sentences)"
-    }}
-  ]
-}}
+def _quote_for(text, match):
+    """Extract the matched line as a normalized quote (<=240 chars)."""
+    start, end = _line_bounds(text, match)
+    return ' '.join(text[start:end].replace('\xa0', ' ').split())[:240]
 
-INSTRUCTIONS:
-1. Focus on DEFAULT behaviors/policies that could impact existing clusters WITHOUT customer action
-2. Flag cross-version enforcement (newer enforcing on older)
-3. Only include findings with concrete evidence from release notes
-4. Recommended actions:
-   - 'ack': Needs OCP admin-ack file
-   - 'mcc-change': Needs managed-cluster-config update
-   - 'sop': Needs SOP/runbook update
-   - 'fleet-comms': Needs fleet-wide notification
-   - 'no-op': Informational only
-5. Use "{DOCS_URL_PREFIX}..." docs.redhat.com URLs for source_url only
-6. Return ONLY valid JSON (no preamble, no markdown fence)
-"""
 
-    return prompt
+def _best_match(text, regexes, spans, starts):
+    """Pick the most prose-like match across all of a rule's patterns.
+
+    First-hit often lands on a short table-of-contents / API-index line; the
+    match whose surrounding line is longest is almost always the descriptive
+    prose, which makes a far better source quote. Matches under "Fixed issues" /
+    "Bug fixes" headings are ignored (resolved problems, not forward risks).
+    """
+    best = None
+    best_len = -1
+    for regex in regexes:
+        for match in regex.finditer(text):
+            if EXCLUDED_SECTION_RE.search(_nearest_heading(spans, starts, match.start())):
+                continue
+            start, end = _line_bounds(text, match)
+            if (end - start) > best_len:
+                best, best_len = match, end - start
+    return best
+
+
+def analyze_release_notes(text, heading_set, compiled_rules, fleet_data, version):
+    """Deterministically scan release-notes text against the risk-rule catalog.
+
+    A rule fires when ANY of its patterns matches (case-insensitive). The first
+    match provides the source quote and nearest section heading; the fleet
+    overlay provides affected versions/topologies.
+
+    Returns:
+        dict: {findings, metadata, analysis_completed, rules_evaluated}
+    """
+    spans = _build_line_index(text, heading_set)
+    starts = [s[0] for s in spans]
+    canonical = canonical_release_notes_url(version)
+    minor = extract_minor_version(version)
+    fleet_versions = fleet_data.get('versions') or []
+    fleet_topologies = fleet_data.get('topologies') or []
+
+    findings = []
+    for rule, regexes in compiled_rules:
+        match = _best_match(text, regexes, spans, starts)
+        if not match:
+            continue
+
+        rule_topologies = rule.get('topologies') or []
+        topologies = rule_topologies if rule_topologies else list(fleet_topologies)
+        affected = list(fleet_versions) if fleet_versions else [minor]
+
+        findings.append({
+            'rule_id': rule.get('id'),
+            'risk_type': rule.get('risk_type'),
+            'title': rule.get('title'),
+            'severity': rule.get('severity'),
+            'affected_versions': affected,
+            'topologies': topologies,
+            'source_quote': _quote_for(text, match),
+            'source_section': _nearest_heading(spans, starts, match.start()),
+            'source_url': canonical,
+            'recommended_action': rule.get('recommended_action'),
+            'explanation': ' '.join((rule.get('explanation') or '').split()),
+        })
+
+    findings = sanitize_findings(findings, version)
+    return {
+        'findings': findings,
+        'metadata': count_metadata(findings),
+        'analysis_completed': True,
+        'rules_evaluated': len(compiled_rules),
+    }
 
 
 def sanitize_findings(findings_list, version):
-    """Normalize model-provided findings so templates can render them safely.
+    """Normalize findings so templates can render them safely.
 
     - Coerces severity to lowercase and sorts high -> medium -> low -> other.
     - Guarantees topologies / affected_versions are lists.
@@ -525,138 +624,11 @@ def sanitize_findings(findings_list, version):
     return clean
 
 
-def get_gcp_project():
-    """Resolve the GCP project: GOOGLE_CLOUD_PROJECT env var, else active gcloud config."""
-    project_id = os.getenv('GOOGLE_CLOUD_PROJECT')
-    if project_id:
-        return project_id
-
-    try:
-        result = subprocess.run(
-            ['gcloud', 'config', 'get-value', 'project'],
-            capture_output=True,
-            text=True,
-            timeout=10
-        )
-        project_id = result.stdout.strip()
-        # gcloud prints "(unset)" to stdout when no project is configured
-        if project_id and project_id != '(unset)':
-            log_info(f"Using GCP project from gcloud config: {project_id}")
-            return project_id
-    except FileNotFoundError:
-        log_warning("gcloud CLI not found in PATH")
-    except subprocess.TimeoutExpired:
-        log_warning("gcloud config query timed out")
-    except Exception as e:
-        log_warning(f"Failed to resolve GCP project via gcloud: {e}")
-
-    return None
-
-
-def analyze_with_claude(release_notes, fleet_data, version):
-    """AI analysis using Claude on Google Cloud Vertex AI.
-
-    Args:
-        release_notes: Release notes text
-        fleet_data: Fleet inventory dict
-        version: OCP version
-
-    Returns:
-        dict: Findings structure or error dict (never raises for expected failures)
-    """
-    # Lazy import so a missing dependency produces an informational report
-    # (exit 0) instead of aborting before any report is written.
-    try:
-        from anthropic import AnthropicVertex
-    except ImportError:
-        log_error("anthropic[vertex] package not installed. Run: pip install -r requirements.txt")
-        return {
-            "findings": [],
-            "metadata": zero_metadata(),
-            "error": "anthropic[vertex] package not installed (run: pip install -r requirements.txt)"
-        }
-
-    # Get Google Cloud configuration (env var, then gcloud config fallback)
-    project_id = get_gcp_project()
-    region = os.getenv('GOOGLE_CLOUD_REGION', 'global')
-
-    if not project_id:
-        log_error("Could not determine GCP project")
-        log_error("Set GOOGLE_CLOUD_PROJECT or run: gcloud config set project <project-id>")
-        return {
-            "findings": [],
-            "metadata": zero_metadata(),
-            "error": "GCP project not set (GOOGLE_CLOUD_PROJECT unset and no gcloud default)"
-        }
-
-    prompt = build_analysis_prompt(release_notes, fleet_data, version)
-
-    log_info("Running AI analysis via Claude on Google Cloud Vertex AI...")
-    log_info(f"Project: {project_id}, Region: {region}")
-    log_info(f"Prompt size: {len(prompt)} chars")
-
-    response_text = ""
-    try:
-        # Initialize Vertex AI client (uses Application Default Credentials)
-        client = AnthropicVertex(
-            project_id=project_id,
-            region=region
-        )
-
-        model = os.getenv('CLAUDE_MODEL', 'claude-opus-4-8')
-        response = client.messages.create(
-            model=model,
-            max_tokens=16000,
-            messages=[{"role": "user", "content": prompt}]
-        )
-
-        # Join all text blocks (do not assume content[0] is text).
-        response_text = ''.join(
-            block.text for block in response.content
-            if getattr(block, 'type', None) == 'text'
-        ).strip()
-
-        # Remove markdown fence if present (sometimes Claude adds it despite instructions)
-        if response_text.startswith('```'):
-            response_text = response_text.split('```')[1]
-            if response_text.startswith('json'):
-                response_text = response_text[4:]
-            response_text = response_text.strip()
-
-        findings = json.loads(response_text)
-
-        # Sanitize and always recompute metadata from the finding list so the
-        # summary cannot disagree with the findings it describes.
-        findings_list = sanitize_findings(findings.get('findings') or [], version)
-        findings['findings'] = findings_list
-        findings['metadata'] = count_metadata(findings_list)
-        findings['analysis_completed'] = True
-
-        log_success(f"AI analysis complete: {len(findings_list)} findings")
-        return findings
-
-    except json.JSONDecodeError as e:
-        log_error(f"Failed to parse AI response as JSON: {e}")
-        log_error(f"Response: {response_text[:500]}")
-        return {
-            "findings": [],
-            "metadata": zero_metadata(),
-            "error": f"Invalid JSON from AI: {str(e)}"
-        }
-    except Exception as e:
-        log_error(f"Claude API error: {e}")
-        return {
-            "findings": [],
-            "metadata": zero_metadata(),
-            "error": str(e)
-        }
-
-
 def write_reports(template_data, report_dir, minor):
     """Write JSON then HTML reports; return (html_file, json_file).
 
     JSON is written first so that a template rendering error cannot drop the
-    raw model output captured in the JSON report.
+    structured findings captured in the JSON report.
     """
     os.makedirs(report_dir, exist_ok=True)
     timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -674,6 +646,8 @@ def print_summary(findings, html_file, json_file):
     print("\n=== Analysis Summary ===")
     if findings.get('error'):
         print(f"Status: ERROR - {findings['error']}")
+    if findings.get('rules_evaluated') is not None:
+        print(f"Rules evaluated: {findings['rules_evaluated']}")
     print(f"Total findings: {metadata.get('total_findings', 0)}")
     print(f"  High:   {metadata.get('high_severity', 0)}")
     print(f"  Medium: {metadata.get('medium_severity', 0)}")
@@ -686,53 +660,44 @@ def print_summary(findings, html_file, json_file):
 def main():
     """Main entry point."""
     parser = argparse.ArgumentParser(
-        description='AI-powered OCP release notes fleet risk analysis',
+        description='Deterministic (non-AI) OCP release notes fleet risk analysis',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Prerequisites (run these BEFORE the script):
-  0. Install dependencies:
-       pip install -r requirements.txt
+Prerequisites:
+  Install dependencies:
+      pip install -r requirements.txt
 
-  1. Authenticate to Google Cloud (for Claude on Vertex AI):
-       gcloud auth application-default login
-       gcloud config set project <project-id>   # or export GOOGLE_CLOUD_PROJECT
-     The project is auto-detected from your active gcloud config if unset.
-
-  2. Log in to OCM (for live fleet inventory):
-       ocm login --use-auth-code
-     Without a live OCM inventory the AI analysis is skipped unless you pass
-     --allow-static-fleet (which analyzes against a static fleet estimate).
+  (Optional) Log in to OCM for the live fleet overlay:
+      ocm login --use-auth-code
+    Without a live OCM inventory the release-notes scan still runs; pass
+    --allow-static-fleet to map findings onto a static fleet estimate instead.
 
 Examples:
-  # Analyze OCP 5.0 release notes (after completing prerequisites above)
+  # Scan OCP 5.0 release notes against the risk catalog
   python3 scripts/prod/gap-release-notes-fleet-risk.py --version 5.0
 
-  # Non-interactive execution (service account instead of interactive gcloud login)
-  export GOOGLE_CLOUD_PROJECT="your-project-id"
-  export GOOGLE_APPLICATION_CREDENTIALS="/path/to/key.json"
-  python3 scripts/prod/gap-release-notes-fleet-risk.py --version 5.0
-
-  # Analyze against a static fleet estimate when OCM is unavailable
+  # Map findings onto a static fleet estimate when OCM is unavailable
   python3 scripts/prod/gap-release-notes-fleet-risk.py --version 5.0 --allow-static-fleet
 
+  # Use an alternate rule catalog
+  python3 scripts/prod/gap-release-notes-fleet-risk.py --version 5.0 --rules-file /path/to/rules.yaml
+
 Environment Variables:
-  GOOGLE_CLOUD_PROJECT             Optional - GCP project ID
-                                   (falls back to: gcloud config get-value project)
-  GOOGLE_CLOUD_REGION              Optional - Vertex AI region (default: global)
-  GOOGLE_APPLICATION_CREDENTIALS   Optional - Service account key (non-interactive)
-  OCM_TOKEN                        Optional - OCM CLI token (or run: ocm login)
+  OCM_TOKEN   Optional - OCM CLI token (or run: ocm login)
 """
     )
 
     parser.add_argument('--version', required=True,
-                       help='OCP version to analyze (e.g., 5.0, 4.22)')
+                        help='OCP version to analyze (e.g., 5.0, 4.22)')
     parser.add_argument('--report-dir', default='reports',
-                       help='Report output directory (default: reports/)')
+                        help='Report output directory (default: reports/)')
+    parser.add_argument('--rules-file', default=str(DEFAULT_RULES_FILE),
+                        help='Risk-rule catalog YAML (default: release-notes-risk-rules.yaml)')
     parser.add_argument('--allow-static-fleet', action='store_true',
-                       help='Analyze against a static fleet estimate when the live '
-                            'OCM inventory is unavailable (default: skip AI analysis)')
+                        help='Map findings onto a static fleet estimate when the '
+                             'live OCM inventory is unavailable')
     parser.add_argument('--verbose', action='store_true',
-                       help='Verbose logging')
+                        help='Verbose logging')
 
     args = parser.parse_args()
 
@@ -753,60 +718,49 @@ Environment Variables:
             'incident_reference': 'itn-2026-00265'
         }
 
-    # 1. Fetch release notes (direct HTTPS). On failure still write a report.
-    try:
-        release_notes = fetch_release_notes_https(version)
-    except Exception as e:
-        log_error(f"Failed to fetch release notes: {e}")
-        findings = {
-            'findings': [], 'metadata': zero_metadata(),
-            'error': f"Failed to fetch release notes: {e}"
-        }
-        fleet_data = {
+    def fail(status, message, fleet_data=None):
+        """Write an informational error report and exit 0."""
+        log_error(message)
+        findings = {'findings': [], 'metadata': zero_metadata(), 'error': message}
+        fleet_data = fleet_data or {
             'versions': [], 'by_topology': {}, 'eol_versions': [], 'eol_known': False,
             'cluster_count': 'unknown', 'source': 'n/a', 'api_url': 'n/a'
         }
         html_file, json_file = write_reports(
-            build_template_data(findings, fleet_data, 'release-notes-error'),
-            args.report_dir, minor)
+            build_template_data(findings, fleet_data, status), args.report_dir, minor)
         print_summary(findings, html_file, json_file)
         sys.exit(0)
 
-    # 2. Get fleet inventory (live OCM API; None if unavailable)
+    # 1. Load the risk-rule catalog.
+    try:
+        compiled_rules = load_risk_rules(args.rules_file)
+    except RuntimeError as e:
+        fail('catalog-error', f"Failed to load risk catalog: {e}")
+
+    # 2. Fetch release notes (direct HTTPS). On failure still write a report.
+    try:
+        release_notes, heading_set = fetch_release_notes_https(version)
+    except Exception as e:
+        fail('release-notes-error', f"Failed to fetch release notes: {e}")
+
+    # 3. Get fleet inventory (live OCM API; static or unavailable otherwise).
     fleet_data = get_fleet_inventory()
     if fleet_data is None:
         if args.allow_static_fleet:
             log_warning("Live fleet inventory unavailable; using static inventory (--allow-static-fleet)")
             fleet_data = get_static_fleet_inventory()
         else:
-            log_error("Live fleet inventory unavailable; skipping AI analysis")
-            log_error("Run 'ocm login' and retry, or pass --allow-static-fleet to analyze a static estimate")
-            findings = {
-                'findings': [], 'metadata': zero_metadata(),
-                'error': ("Fleet inventory unavailable (OCM API). AI analysis skipped. "
-                          "Re-run after 'ocm login', or pass --allow-static-fleet to "
-                          "analyze against a static inventory.")
-            }
-            fleet_data = {
-                'versions': [], 'by_topology': {}, 'eol_versions': [], 'eol_known': False,
-                'cluster_count': 'unknown', 'source': 'inventory-unavailable',
-                'api_url': get_ocm_api_url()
-            }
-            html_file, json_file = write_reports(
-                build_template_data(findings, fleet_data, 'inventory-unavailable'),
-                args.report_dir, minor)
-            print_summary(findings, html_file, json_file)
-            sys.exit(0)
+            log_warning("Live fleet inventory unavailable; scanning without fleet overlay")
+            log_warning("Run 'ocm login' or pass --allow-static-fleet to map findings onto fleet versions")
+            fleet_data = unavailable_fleet_inventory()
 
-    # 3. AI analysis
-    findings = analyze_with_claude(release_notes, fleet_data, version)
-    if findings.get('error'):
-        log_warning(f"AI analysis error: {findings['error']}")
+    # 4. Deterministic scan.
+    findings = analyze_release_notes(
+        release_notes, heading_set, compiled_rules, fleet_data, version)
 
-    # 4. Generate reports (JSON first, then HTML)
-    status = 'analysis-error' if findings.get('error') else 'completed'
+    # 5. Generate reports (JSON first, then HTML).
     html_file, json_file = write_reports(
-        build_template_data(findings, fleet_data, status),
+        build_template_data(findings, fleet_data, 'completed'),
         args.report_dir, minor)
     log_success(f"Reports generated in {args.report_dir}/")
     print_summary(findings, html_file, json_file)
