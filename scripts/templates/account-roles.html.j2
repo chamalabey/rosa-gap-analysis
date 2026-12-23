@@ -37,32 +37,24 @@
         <h1>CHECK #15: {{ type }}</h1>
 
         <div class="metadata">
+            <p><strong>Upgrade-from (baseline):</strong> {{ baseline }} (minor {{ baseline_minor }})</p>
             <p><strong>Upgrade-to (target):</strong> {{ target }} (minor {{ target_minor }})</p>
             <p><strong>managed-cluster-config ref:</strong> <code>{{ ref }}</code></p>
-            {% if upgrade_sources %}
-            <p><strong>Supported upgrade-from versions:</strong>
-               {{ upgrade_sources.supported_minors | join(', ') if upgrade_sources.supported_minors else '(none)' }}
-               <em>(source: {{ upgrade_sources.method }}{% if upgrade_sources.channels %}; channels {{ upgrade_sources.channels | join(', ') }}{% endif %})</em>
-            </p>
-            {% if upgrade_sources.missing_policy_minors %}
-            <p><em>Supported but no STS policy in the repo (not compared): {{ upgrade_sources.missing_policy_minors | join(', ') }}</em></p>
-            {% endif %}
-            {% endif %}
             <p><strong>Generated:</strong> {{ timestamp }}</p>
-            <p>Compares the target version's role policies against the supported versions that can
-               upgrade to it (Cincinnati upgrade graph); lists the AWS permissions each would be missing, per role.</p>
+            <p>Compares the target minor's role policies against the baseline minor, per role
+               (wildcard-aware), and lists the AWS permissions a cluster upgrading from the
+               baseline would be missing.</p>
         </div>
 
         {% if validation_result == 'PASS' %}
         <div class="alert success">
-            <strong>✓ PASS</strong> — no upgrade-from version is missing any permission the
-            {{ target_minor }} role policies require ({{ summary.source_count }} version(s) compared).
+            <strong>✓ PASS</strong> — upgrading from {{ baseline_minor }} is missing no permission the
+            {{ target_minor }} role policies require.
         </div>
         {% elif validation_result == 'FAIL' %}
         <div class="alert error">
-            <strong>✗ FAIL</strong> — upgrading clusters would be missing permissions at {{ target_minor }}:
-            {{ summary.total_missing }} cross-minor (across {{ summary.sources_with_gaps }} of {{ summary.source_count }}
-            upgrade-from version(s)){% if summary.zstream_added %} and {{ summary.zstream_added }} z-stream (added within {{ target_minor }}){% endif %}.
+            <strong>✗ FAIL</strong> — upgrading from {{ baseline_minor }} → {{ target_minor }} would be
+            missing {{ summary.total_missing }} permission(s) across {{ summary.sources_with_gaps }} role file(s).
         </div>
         {% else %}
         <div class="alert info">
@@ -72,21 +64,9 @@
 
         <h2>Summary</h2>
         <div>
-            <div class="summary-card">
-                <span class="num">{{ summary.source_count }}</span>
-                Upgrade-from versions compared
-            </div>
-            <div class="summary-card {% if summary.sources_with_gaps == 0 %}success{% else %}danger{% endif %}">
-                <span class="num">{{ summary.sources_with_gaps }}</span>
-                Versions with gaps
-            </div>
             <div class="summary-card {% if summary.total_missing == 0 %}success{% else %}danger{% endif %}">
                 <span class="num">{{ summary.total_missing }}</span>
-                Cross-minor missing
-            </div>
-            <div class="summary-card {% if (summary.zstream_added or 0) == 0 %}success{% else %}danger{% endif %}">
-                <span class="num">{{ summary.zstream_added or 0 }}</span>
-                Z-stream added (within {{ target_minor }})
+                Missing permissions ({{ baseline_minor }} → {{ target_minor }})
             </div>
         </div>
         {% if summary.release_check_available and summary.total_missing %}
@@ -99,17 +79,13 @@
         {% endif %}
 
         {% if sources %}
-        <h2>Per-version results</h2>
+        <h2>Result</h2>
         <table>
             <thead><tr><th>Upgrade from</th><th>Status</th><th style="text-align:center;">Missing</th><th>Roles missing permissions</th></tr></thead>
             <tbody>
                 {% for s in sources %}
                 <tr>
-                    <td><code>{{ s.minor }} → {{ target_minor }}</code>
-                        {% if upgrade_sources and upgrade_sources.source_versions and upgrade_sources.source_versions[s.minor] %}
-                        <br><small>z-streams: {{ upgrade_sources.source_versions[s.minor][:5] | join(', ') }}{% if upgrade_sources.source_versions[s.minor]|length > 5 %} …{% endif %} → {{ target }}</small>
-                        {% endif %}
-                    </td>
+                    <td><code>{{ s.minor }} → {{ target_minor }}</code></td>
                     <td>{% if s.missing_count == 0 %}<span style="color:#28a745;">✓ OK</span>{% else %}<span class="removed">✗ {{ s.missing_count }} missing</span>{% endif %}</td>
                     <td style="text-align:center;">{{ s.missing_count }}</td>
                     <td>
@@ -129,30 +105,6 @@
                 {% endfor %}
             </tbody>
         </table>
-        {% endif %}
-
-        {% if zstream and zstream.available %}
-        <h2>Z-stream drift within {{ zstream.minor }}</h2>
-        <p>Permissions added to <code>resources/sts/{{ zstream.minor }}/</code> since it was introduced
-           {% if zstream.first_commit %}(first commit <code>{{ zstream.first_commit.sha }}</code>, {{ zstream.first_commit.date[:10] }}){% endif %}.
-           A cluster provisioned on an early {{ zstream.minor }} z-stream (and not refreshed) would be missing these.</p>
-        {% if zstream.added_roles %}
-        <table>
-            <thead><tr><th>Role</th><th>Permissions added by z-streams</th></tr></thead>
-            <tbody>
-                {% for role, actions in zstream.added_roles | dictsort %}
-                <tr><td><strong>{{ role }}</strong></td>
-                    <td>{% for a in actions %}<code class="removed">{{ a.action }}</code>{% if a.required_by_release is sameas false %} <span style="color:#555;">(policy-curated)</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        {% else %}
-        <p>✓ No permissions were added to {{ zstream.minor }} role policies after its first commit.</p>
-        {% endif %}
-        {% if zstream.new_roles %}<p><em>New role policies added mid-{{ zstream.minor }}: {{ zstream.new_roles | join(', ') }}</em></p>{% endif %}
-        {% elif zstream %}
-        <h2>Z-stream drift within {{ zstream.minor }}</h2>
-        <p><em>z-stream history unavailable: {{ zstream.error }}</em></p>
         {% endif %}
 
         <h2>Source</h2>

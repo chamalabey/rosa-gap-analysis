@@ -27,7 +27,8 @@ chain:
     SKIP. The rest are informational (exit 0 on findings, SKIP on missing Prow
     snapshots/JUnit). Checks 9-13 read Prow GCS snapshots/JUnit; Check #14
     (release-notes) scans docs.redhat.com release notes, and account-roles (#15)
-    compares the target version's required AWS permissions against the deployed STS
-    policies (SKIP when not yet scaffolded) — neither provisions clusters. Pair with
+    compares the baseline minor's STS role policy files against the target minor's,
+    per role (SKIP when a minor is not scaffolded or the comparison is same-minor)
+    — neither provisions clusters. Pair with
     rosa-gap-analysis-setup / -ocm-auth / -resolve-versions (pre) and
     rosa-gap-analysis-report / -cleanup (post).

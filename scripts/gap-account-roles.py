@@ -2,22 +2,25 @@
 """Account Role Permission Gap Analysis (CHECK #15).
 
 Finds the AWS IAM permissions a cluster's account/operator/instance roles would be
-MISSING when it upgrades to a target OpenShift version. For the upgrade-to (target)
-version it compares, per role (per managed-cluster-config ``resources/sts/{minor}/``
-policy file), every lower minor a cluster could be **upgrading from**: any action the
-target role policy grants but a source role policy does not (wildcard-aware) is a
-permission a cluster on that source version would lack at the target.
+MISSING when it upgrades from the baseline minor to the target minor. Per role (per
+managed-cluster-config ``resources/sts/{minor}/`` policy file) it compares the
+target minor's role policy against the baseline minor's: any action the target role
+policy grants but the baseline role policy does not (wildcard-aware) is a permission
+a cluster upgrading from the baseline would lack at the target.
 
 Why this exists: CI/e2e jobs always create *fresh* account roles and never validate
-that a cluster upgrading from an older version has every permission the new version's
-roles require, so a permission a newer version adds to a role (e.g. an ELB action on
-the control-plane role) can be missing from an upgrading cluster's role
-(incident ITN-2026-00340). This check surfaces that gap per role, per source version.
-Pure managed-cluster-config policy comparison — no ``oc``/CredentialsRequests needed.
+that a cluster upgrading from the baseline has every permission the target version's
+roles require, so a permission the target adds to a role (e.g. an ELB action on the
+control-plane role) can be missing from an upgrading cluster's role
+(incident ITN-2026-00340). Comparison is per role policy file, so a permission added
+to only one role (support/installer vs control-plane) is still caught. Pure
+managed-cluster-config policy comparison — no ``oc``/CredentialsRequests needed
+(the target release CredentialsRequests are used only to annotate each finding).
 
-Standard check: exits 1 when any upgrade-from version would be missing permissions
-(FAIL) or on execution error; exits 0 on PASS or SKIP (policies not scaffolded / ref
-unreachable / no lower versions to compare).
+Standard check: exits 1 when the baseline → target comparison finds missing
+permissions (FAIL) or on execution error (STS policies unreachable). Exits 0 on
+PASS or SKIP (target or baseline minor not scaffolded, or baseline and target share
+a minor so there is no cross-minor role-policy diff).
 """
 
 import argparse
@@ -40,13 +43,10 @@ from reporters import (
     format_failure_message,
 )
 from role_permissions import (
-    _granted_matchers,
-    action_is_granted,
-    collect_sts_minor_history,
     collect_sts_policies,
     compare_upgrade_permissions,
     extract_release_required_actions,
-    supported_upgrade_source_minors,
+    minor_lt,
 )
 
 CHECK_NUMBER = 15
@@ -56,28 +56,29 @@ REPORT_TYPE = "Account Role Permission Validation"
 
 def main():
     parser = argparse.ArgumentParser(
-        description='Find AWS account-role permissions a cluster would be missing when upgrading to a target OpenShift version.',
+        description='Find AWS account-role permissions a cluster would be missing when upgrading from the baseline to the target OpenShift version.',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Single version (target auto-resolved; compares every lower upgrade-from minor)
+  # Single version (baseline + target auto-resolved)
   %(prog)s --version 4.22
 
-  # Explicit target (baseline is only used to resolve the target version)
+  # Explicit baseline and target
   %(prog)s --baseline 4.21 --target 4.22
 
   # Against a specific managed-cluster-config ref
   %(prog)s --version 4.22 --ref 28b3add9
 
 Exit Codes:
-  0 - PASS (no upgrade-from version is missing permissions) or SKIP (policies not
-      scaffolded / ref unreachable / no lower versions to compare)
-  1 - FAIL (an upgrade-from version would be missing required permissions) or execution error
+  0 - PASS (upgrading from the baseline is missing no permission the target needs)
+      or SKIP (target/baseline minor not scaffolded, or same minor — no diff)
+  1 - FAIL (upgrading from the baseline would be missing required permissions) or
+      execution error (STS policies unreachable)
         """,
     )
-    parser.add_argument('--version', help='Single version to analyze (auto-resolves the target)')
-    parser.add_argument('--baseline', help='Baseline version (requires --target; used only to resolve the target)')
-    parser.add_argument('--target', help='Target version (requires --baseline)')
+    parser.add_argument('--version', help='Single version to analyze (auto-resolves baseline and target)')
+    parser.add_argument('--baseline', help='Baseline (upgrade-from) version (requires --target)')
+    parser.add_argument('--target', help='Target (upgrade-to) version (requires --baseline)')
     parser.add_argument('--ref',
                         default=os.environ.get('MCC_REF', 'master'),
                         help='managed-cluster-config git ref to read STS policies from '
@@ -94,13 +95,15 @@ Exit Codes:
         version=args.version, baseline=args.baseline, target=args.target
     )
     ref = args.ref
+    baseline_minor = extract_minor_version(baseline)
     target_minor = extract_minor_version(target)
 
     log_info("Starting Account Role Permission Gap Analysis (CHECK #15)")
     log_info("=========================================")
-    log_info(f"Upgrade-to (target): {target}  (minor {target_minor})")
+    log_info(f"Upgrade-from (baseline): {baseline}  (minor {baseline_minor})")
+    log_info(f"Upgrade-to (target):     {target}  (minor {target_minor})")
     log_info(f"managed-cluster-config ref: {ref}")
-    log_info("Comparing the target role policies against every lower upgrade-from minor")
+    log_info("Comparing the target minor role policies against the baseline minor, per role")
     log_info("=========================================")
 
     if args.dry_run:
@@ -136,6 +139,7 @@ Exit Codes:
         'type': REPORT_TYPE,
         'baseline': baseline,
         'target': target,
+        'baseline_minor': baseline_minor,
         'target_minor': target_minor,
         'ref': ref,
         'timestamp': datetime.now().isoformat(),
@@ -158,41 +162,37 @@ Exit Codes:
         log_info("✅ SKIP - upgrade permission validation skipped")
         sys.exit(0)
 
+    def execution_error(reason):
+        log_error(f"ERROR - {reason}")
+        report_data = {
+            **base_report,
+            'validation_result': 'ERROR',
+            'summary': {'source_count': 0, 'sources_with_gaps': 0,
+                        'total_missing': 0, 'differences_count': 0},
+            'sources': [],
+            'note': reason,
+            'error_message': reason,
+        }
+        status_details = build_status_details(
+            f"ERROR: {reason}", [reason], differences_count=0, validation_checked=False)
+        write_reports(report_data, 'ERROR', status_details)
+        log_error("❌ ERROR - account role permission validation could not run")
+        sys.exit(1)
+
+    # A fetch failure (clone/checkout/sparse) is an execution error, not a SKIP —
+    # a silent exit 0 would record a false pass in gap-all.sh. SKIP is reserved for
+    # a reachable ref that simply has not scaffolded a minor's policies yet.
     if policies is None:
-        skip(source_meta.get('error') or 'STS policies unavailable')
+        execution_error(source_meta.get('error') or 'STS policies unavailable')
     if target_minor not in policies:
         skip(f"no STS policies for target minor {target_minor} at ref '{ref}' "
              f"(not scaffolded yet?)")
-
-    # --- Supported upgrade-from versions (Cincinnati graph) --------------------
-    log_info(f"Resolving supported versions that can upgrade to {target_minor} "
-             f"(Cincinnati upgrade graph)...")
-    supported_minors, upgrade_meta = supported_upgrade_source_minors(target_minor)
-    base_report['upgrade_sources'] = {
-        'method': upgrade_meta['method'],
-        'channels': upgrade_meta['channels'],
-        'supported_minors': supported_minors,
-        'source_versions': upgrade_meta.get('source_versions', {}),
-        'error': upgrade_meta['error'],
-    }
-    log_info(f"Supported upgrade-from minors ({upgrade_meta['method']}): "
-             f"{', '.join(supported_minors) if supported_minors else '(none)'}")
-    for m in supported_minors:
-        vers = upgrade_meta.get('source_versions', {}).get(m) or []
-        if vers:
-            log_info(f"  {m} upgrade-from z-streams: {', '.join(vers[:5])}"
-                     f"{' …' if len(vers) > 5 else ''} → {target}")
-
-    if not supported_minors:
-        skip(f"no supported versions can upgrade to {target_minor} "
-             f"({upgrade_meta['error'] or 'none found'})")
-
-    # Supported sources that lack STS policies in the repo (can't be compared).
-    missing_policy_sources = [m for m in supported_minors if m not in policies]
-    if missing_policy_sources:
-        log_warning(f"Supported upgrade-from minor(s) without STS policies at ref "
-                    f"'{ref}' (skipped): {', '.join(missing_policy_sources)}")
-    base_report['upgrade_sources']['missing_policy_minors'] = missing_policy_sources
+    if baseline_minor not in policies:
+        skip(f"no STS policies for baseline minor {baseline_minor} at ref '{ref}' "
+             f"(not scaffolded yet?)")
+    if not minor_lt(baseline_minor, target_minor):
+        skip(f"baseline minor {baseline_minor} is not below target minor {target_minor} "
+             f"(same-minor/z-stream upgrade has no cross-minor role-policy diff)")
 
     # --- Annotation: which missing permissions the target release declares -----
     # The target release's CredentialsRequests cover operator roles only; installer
@@ -208,100 +208,53 @@ Exit Codes:
         log_warning("Target CredentialsRequests unavailable (missing oc?); missing "
                     "permissions will not be annotated release-declared vs policy-curated")
 
-    # --- Cross-minor: per-role gap for each supported upgrade-from minor --------
+    # --- Baseline → target: per-role permission gap ----------------------------
+    log_info(f"Comparing role policies: {baseline_minor} (baseline) → {target_minor} (target)...")
     sources = compare_upgrade_permissions(policies, target_minor,
-                                          source_minors=supported_minors,
+                                          source_minors=[baseline_minor],
                                           release_required=release_required)
     if not sources:
-        skip(f"no supported upgrade-from minor for {target_minor} has STS policies "
-             f"at ref '{ref}' to compare")
+        skip(f"baseline minor {baseline_minor} has no STS policies at ref '{ref}' to compare")
 
     total_missing = sum(s['missing_count'] for s in sources)
     sources_with_gaps = sum(1 for s in sources if s['missing_count'] > 0)
     release_required_total = sum(s.get('release_required_count', 0) for s in sources)
     policy_only_total = sum(s.get('policy_only_count', 0) for s in sources)
 
-    # --- Z-stream: permissions added to the target minor over its own history --
-    log_info(f"Checking z-stream history of resources/sts/{target_minor} "
-             f"(permissions added mid-minor)...")
-    zstream_data, zstream_meta = collect_sts_minor_history(target_minor, ref=ref)
-    zstream = {'available': zstream_data is not None, 'minor': target_minor,
-               'url': zstream_meta['url'], 'error': zstream_meta['error'],
-               'first_commit': None, 'added_roles': {}, 'new_roles': [], 'added_count': 0}
-    if zstream_data is not None:
-        rr_exact, rr_globs = (_granted_matchers(release_required)
-                              if release_required is not None else (None, None))
-
-        def _annotate(action):
-            if release_required is None:
-                return None
-            return action_is_granted(action, rr_exact, rr_globs)
-
-        annotated = {}
-        for role, actions in zstream_data['added_roles'].items():
-            annotated[role] = [{'action': a, 'required_by_release': _annotate(a)} for a in actions]
-        zstream.update({
-            'first_commit': zstream_data['first_commit'],
-            'added_roles': annotated,
-            'new_roles': zstream_data['new_roles'],
-            'added_count': zstream_data['added_count'],
-        })
-    else:
-        log_warning(f"z-stream history unavailable: {zstream_meta['error']}")
-    base_report['zstream'] = zstream
-    zstream_added = zstream['added_count']
-
-    grand_total = total_missing + zstream_added
     summary = {
         'source_count': len(sources),
         'sources_with_gaps': sources_with_gaps,
         'total_missing': total_missing,
-        'zstream_added': zstream_added,
-        'differences_count': grand_total,
+        'differences_count': total_missing,
         'release_required': release_required_total,
         'policy_only': policy_only_total,
         'release_check_available': release_required is not None,
     }
 
     failure_errors = []
-    # Cross-minor findings
     for s in sources:
         if s['missing_count'] == 0:
             continue
-        log_detail = (log_success if grand_total == 0 else log_error)
-        log_detail(f"  Upgrading from {s['minor']} → {target_minor} "
-                   f"({s['missing_count']} missing):")
+        log_error(f"  Upgrading from {s['minor']} → {target_minor} "
+                  f"({s['missing_count']} missing):")
         for role, entries in sorted(s['missing_roles'].items()):
-            log_detail(f"    {role}:")
-            for e in entries:
-                req = e['required_by_release']
-                tag = ('' if req is None else ' [release-declared]' if req else ' [policy-curated]')
-                log_detail(f"        • {e['action']}{tag}")
-                failure_errors.append(f"from {s['minor']}: {role} missing {e['action']}")
-    # Z-stream findings
-    if zstream_added:
-        fc = zstream['first_commit'] or {}
-        log_error(f"  Within {target_minor} (z-stream): {zstream_added} permission(s) added "
-                  f"since {fc.get('sha', '?')} ({(fc.get('date') or '')[:10]}) — "
-                  f"clusters on early {target_minor}.z would lack:")
-        for role, entries in sorted(zstream['added_roles'].items()):
             log_error(f"    {role}:")
             for e in entries:
                 req = e['required_by_release']
                 tag = ('' if req is None else ' [release-declared]' if req else ' [policy-curated]')
                 log_error(f"        • {e['action']}{tag}")
-                failure_errors.append(f"z-stream {target_minor}: {role} added {e['action']}")
+                failure_errors.append(f"from {s['minor']}: {role} missing {e['action']}")
 
-    if grand_total == 0:
+    if total_missing == 0:
         validation_result = 'PASS'
         log_success("=" * 60)
-        log_success("✓ VALIDATION PASSED - No upgrade-from version (cross-minor or z-stream) "
-                    "is missing permissions")
+        log_success(f"✓ VALIDATION PASSED - Upgrading from {baseline_minor} has every "
+                    f"permission the {target_minor} role policies require")
         log_success("=" * 60)
-        status_message = "0 missing permissions (cross-minor + z-stream)"
+        status_message = f"0 missing permissions ({baseline_minor} → {target_minor})"
         status_details = build_status_details(
             status_message, None, differences_count=0, source_count=len(sources),
-            zstream_added=0, validation_passed=True, validation_checked=True)
+            validation_passed=True, validation_checked=True)
     else:
         validation_result = 'FAIL'
         log_error("=" * 60)
@@ -309,13 +262,13 @@ Exit Codes:
         log_error("=" * 60)
         log_error(f"  Review policies at: {source_meta['url']}")
         status_message = format_failure_message(
-            f"{grand_total} missing permission(s): {total_missing} cross-minor across "
-            f"{sources_with_gaps} version(s), {zstream_added} z-stream (within {target_minor})",
+            f"{total_missing} missing permission(s) upgrading {baseline_minor} → {target_minor} "
+            f"across {sources_with_gaps} role file(s)",
             failure_errors)
         status_details = build_status_details(
-            status_message, failure_errors, differences_count=grand_total,
+            status_message, failure_errors, differences_count=total_missing,
             source_count=len(sources), sources_with_gaps=sources_with_gaps,
-            zstream_added=zstream_added, validation_passed=False, validation_checked=True)
+            validation_passed=False, validation_checked=True)
 
     report_data = {**base_report, 'validation_result': validation_result,
                    'summary': summary, 'sources': sources}
@@ -324,7 +277,7 @@ Exit Codes:
     if validation_result == 'FAIL':
         log_error("\n❌ FAILED - Upgrading clusters would be missing required permissions")
         sys.exit(1)
-    log_success("\n✅ PASSED - All upgrade-from versions have the permissions the target needs")
+    log_success(f"\n✅ PASSED - Upgrading from {baseline_minor} has the permissions {target_minor} needs")
     sys.exit(0)
 
 

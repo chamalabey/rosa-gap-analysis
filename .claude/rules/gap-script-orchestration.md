@@ -30,7 +30,7 @@ Read these rules first:
 | 15 | `gap-account-roles.py` | `account-roles` | FAIL → exit 1 |
 
 **Orchestration notes:**
-- **14 checks** today; next new check is **#15** (insert before `feature-gates` in `gap-all.sh`).
+- **15 checks** today; next new check is **#16** (insert before `feature-gates` in `gap-all.sh`).
 - `gap-all.sh` sets `GAP_FULL_REPORT=1` by default (per-check JSON + `status-check-<n>.json` + combined HTML/JSON).
 - `--steps` values: `aws,gcp,ocp,versions-channels,ocm-version-gate,api-resources,critical-alerts,cluster-install,e2e-validation,upgrade-e2e,release-notes,account-roles,feature-gates` (not `ocp-gate`).
 - Standalone GA script: `scripts/prod/gap-ga-validation.py` (not in `gap-all.sh` / CI pipeline).
@@ -156,9 +156,9 @@ I've detected a new gap script. Let me orchestrate all the related changes.
 ## Critical Ordering Rules
 
 1. **Feature Gates (check #8) ALWAYS runs last** in `gap-all.sh` — even when new scripts are added (new checks run before it)
-2. **Check numbers are globally sequential** — next new check is **#15** (after current 1–14)
+2. **Check numbers are globally sequential** — next new check is **#16** (after current 1–15)
 3. **Informational checks (#8–#11)** must not exit 1 on validation FAIL/SKIP. **Check #12 is hybrid**: ordinary e2e test FAIL stays informational (`status-check` status `WARNING`, exit 0), but a present-and-failing `VerifyNoCriticalAlerts` alert-monitoring test is a hard gate (`status-check` status `FAIL`, exit 1). Absent alert-monitoring test → SKIP (no FAIL)
-4. **Standard checks (#1–#7, #13)** exit 1 on validation FAIL
+4. **Standard checks (#1–#7, #13, #15)** exit 1 on validation FAIL
 5. **Execution errors** on any script (including informational) exit 1 and fail `gap-all.sh`
 
 ## Version 5.x Platform Rules
@@ -424,7 +424,7 @@ Before committing changes involving gap scripts:
 - Update essential commands if new patterns introduced
 
 **README.md:**
-- Update validation checks table (currently **14 checks** → N after adding a script)
+- Update validation checks table (currently **15 checks** → N after adding a script)
 - Update examples if relevant
 
 ## Anti-Patterns to Avoid

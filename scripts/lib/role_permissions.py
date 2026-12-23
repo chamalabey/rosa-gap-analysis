@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
 """Shared helpers for Account Role Permission validation (Check #15).
 
-Compares the AWS IAM actions a target OpenShift release *requires* (aggregated
-from its CredentialsRequests) against the actions actually *granted* by the STS
-policy files that clusters are provisioned with — the managed-cluster-config
-``resources/sts/{minor}/`` policies at the git ref app-interface pins (default:
-``master``).
+Compares the managed-cluster-config STS role policies of two OpenShift minors —
+the baseline (upgrade-from) and the target (upgrade-to) — file by file, at a git
+ref (default ``master``). For each role policy file shared by both minors, any
+AWS IAM action the target policy grants but the baseline policy does not
+(wildcard-aware, case-insensitive) is a permission a cluster upgrading from the
+baseline would be missing. Role files new in the target are reported separately
+as new roles, not as missing permissions.
 
-This surfaces permissions a freshly provisioned or upgraded cluster's account
-roles would be missing: e2e jobs always create *fresh* account roles from the
-app-interface-pinned commit and never validate those permissions against what
-the target version needs, so permission drift between a pinned (possibly stale)
-policy and a new z-stream/minor never gets signalled. Comparison is done on the
-union of all STS policy actions (account/operator roles collectively grant the
-union), wildcard-aware, so ``ec2:*`` or ``ec2:Describe*`` correctly cover the
-individual actions they expand to.
+Why this exists: CI/e2e jobs always create *fresh* account roles from the
+app-interface-pinned commit and never validate that a cluster upgrading from the
+baseline minor has every permission the target minor's roles require, so a
+permission the target adds to a role (e.g. an ELB action on the control-plane
+role) can be missing from an upgrading cluster's role (incident ITN-2026-00340).
+Comparison is **per role policy file** — the incident action is already on the
+support/installer policies at the baseline and missing only on the control-plane
+file, which a union-of-all-actions comparison would hide.
+
+Each missing action is annotated release-declared (declared in the target
+release's CredentialsRequests) or policy-curated (installer/control-plane
+instance-role permission not expressed as a CredentialsRequest — still required);
+the annotation never drops a missing action.
 
 No ``main()`` — imported by scripts/gap-account-roles.py.
 """
@@ -29,7 +36,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 
 # Standard import pattern (lib dir is this file's own directory).
@@ -39,124 +45,8 @@ from common import log_info, log_success, log_warning, log_error
 MCC_REPO_URL = "https://github.com/openshift/managed-cluster-config.git"
 STS_RESOURCE_PATH = "resources/sts"
 MCC_TREE_BASE_URL = "https://github.com/openshift/managed-cluster-config/tree"
-CINCINNATI_GRAPH_URL = "https://api.openshift.com/api/upgrades_info/graph"
 
 _MINOR_RE = re.compile(r'^\d+\.\d+$')
-_VER_MINOR_RE = re.compile(r'(\d+\.\d+)')
-
-
-def _previous_minor(minor):
-    """Previous OCP minor for `minor` (special-mapping aware, e.g. 5.0 -> 4.22)."""
-    try:
-        from openshift_releases import get_special_baseline_mapping
-        special = get_special_baseline_mapping(minor)
-        if special:
-            return special
-    except Exception:
-        pass
-    major, num = minor.split('.')[:2]
-    num = int(num)
-    return f"{major}.{num - 1}" if num > 0 else None
-
-
-def _cincinnati_source_minors(channel, target_minor, arch="amd64"):
-    """Source minors+versions with a DIRECT upgrade edge into `target_minor`.
-
-    Only direct upgrade-path origins are returned — a minor/version is included
-    when the graph has an edge straight from it into a target-minor version
-    (e.g. 4.21.44 -> 4.22.25). Multi-hop origins reachable only via intermediate
-    minors (4.20 -> 4.21 -> 4.22) are NOT included.
-
-    Returns a dict ``{source_minor: set(source_versions)}`` (empty if no direct
-    sources), or None if the channel could not be queried (so callers can
-    distinguish "unavailable" from "no sources").
-    """
-    from collections import defaultdict
-
-    url = f"{CINCINNATI_GRAPH_URL}?channel={channel}&arch={arch}"
-    try:
-        req = urllib.request.Request(url, headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read())
-    except Exception as e:
-        log_warning(f"Cincinnati query failed for channel '{channel}': {e}")
-        return None
-
-    nodes = data.get("nodes", [])
-    edges = data.get("edges", [])
-    node_versions = [node.get("version", "") for node in nodes]
-    node_minors = [m.group(1) if (m := _VER_MINOR_RE.match(v)) else None
-                   for v in node_versions]
-
-    sources = defaultdict(set)
-    for edge in edges:
-        if len(edge) < 2:
-            continue
-        i, j = edge[0], edge[1]
-        if 0 <= i < len(node_minors) and 0 <= j < len(node_minors):
-            if node_minors[j] == target_minor and node_minors[i] and node_minors[i] != target_minor:
-                sources[node_minors[i]].add(node_versions[i])
-    return dict(sources)
-
-
-def _version_sort_key(version):
-    """Numeric sort key for an x.y.z version string (prerelease sorts low)."""
-    base = version.split('-', 1)[0]
-    parts = base.split('.')
-    nums = []
-    for p in parts[:3]:
-        nums.append(int(p) if p.isdigit() else 0)
-    while len(nums) < 3:
-        nums.append(0)
-    return (nums[0], nums[1], nums[2], version)
-
-
-def supported_upgrade_source_minors(target_minor):
-    """Supported minors that can upgrade to `target_minor`, per the Cincinnati graph.
-
-    Queries the target's stable/fast/candidate channels (plus eus for an even/EUS
-    minor) and collects every minor with a DIRECT upgrade edge into the target
-    (direct upgrade-path origins only; multi-hop origins are not included). Falls
-    back to the immediately previous minor (special-mapping aware) if Cincinnati is
-    unavailable.
-
-    Returns:
-        (source_minors_sorted_newest_first, meta) where meta carries method
-        ('cincinnati' | 'fallback-previous-minor'), channels, any error, and
-        ``source_versions`` ({minor: [z-stream versions newest first]}) for
-        z-stream-granular labeling.
-    """
-    channels = [f"stable-{target_minor}", f"fast-{target_minor}", f"candidate-{target_minor}"]
-    try:
-        if int(target_minor.split('.')[1]) % 2 == 0:
-            channels.append(f"eus-{target_minor}")
-    except (ValueError, IndexError):
-        pass
-
-    meta = {'method': 'cincinnati', 'channels': channels, 'error': None, 'source_versions': {}}
-    merged = {}
-    any_ok = False
-    for channel in channels:
-        result = _cincinnati_source_minors(channel, target_minor)
-        if result is None:
-            continue
-        any_ok = True
-        for minor, versions in result.items():
-            if minor_lt(minor, target_minor):
-                merged.setdefault(minor, set()).update(versions)
-
-    if any_ok and merged:
-        minors = sorted(merged, key=minor_sort_key, reverse=True)
-        meta['source_versions'] = {
-            m: sorted(merged[m], key=_version_sort_key, reverse=True) for m in minors}
-        return (minors, meta)
-
-    # Fallback: previous minor only (Cincinnati unavailable or returned nothing).
-    meta['method'] = 'fallback-previous-minor'
-    if not any_ok:
-        meta['error'] = 'Cincinnati unavailable for all channels'
-    prev = _previous_minor(target_minor)
-    return ([prev] if prev else [], meta)
 
 
 def minor_sort_key(minor):
@@ -278,112 +168,6 @@ def collect_sts_policies(ref="master"):
             shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def _policy_actions_from_text(text):
-    """Allow actions from a policy JSON string (empty set on parse error)."""
-    try:
-        return _statement_allow_actions(json.loads(text))
-    except Exception:
-        return set()
-
-
-def collect_sts_minor_history(minor, ref="master"):
-    """Permissions added to resources/sts/{minor} since it was introduced (z-stream drift).
-
-    Clones managed-cluster-config *with history* (sparse to resources/sts/{minor}),
-    finds the first commit that introduced that directory, and for each role policy
-    file compares the actions at `ref` against the actions at that first commit.
-    Actions present now but absent at the first commit (wildcard-aware) are
-    permissions z-streams added over the minor's life — which a cluster provisioned
-    on the minor's earliest z-stream (and not refreshed) would be missing.
-
-    Returns (data, meta):
-        data = {'added_roles': {file: [actions]}, 'new_roles': [file],
-                'first_commit': {'sha','date','subject'}, 'added_count': int}
-               or None on failure / no history.
-        meta = {'ref','minor','path','url','error'}.
-    """
-    meta = {
-        'ref': ref,
-        'minor': minor,
-        'path': f"{STS_RESOURCE_PATH}/{minor}",
-        'url': f"{MCC_TREE_BASE_URL}/{ref}/{STS_RESOURCE_PATH}/{minor}",
-        'error': None,
-    }
-    rel_path = f"{STS_RESOURCE_PATH}/{minor}"
-    temp_dir = None
-    try:
-        temp_dir = tempfile.mkdtemp(prefix='mcc-hist-')
-        # Full history (no --depth), blobless + sparse to keep it light.
-        clone = subprocess.run(
-            ['git', 'clone', '--filter=blob:none', '--sparse', MCC_REPO_URL, temp_dir],
-            capture_output=True, text=True, check=False)
-        if clone.returncode != 0:
-            meta['error'] = f"git clone failed: {clone.stderr.strip()[:200]}"
-            return (None, meta)
-        if ref != "master":
-            checkout = subprocess.run(['git', '-C', temp_dir, 'checkout', ref],
-                                      capture_output=True, text=True, check=False)
-            if checkout.returncode != 0:
-                meta['error'] = f"git checkout {ref} failed: {checkout.stderr.strip()[:200]}"
-                return (None, meta)
-        sparse = subprocess.run(['git', '-C', temp_dir, 'sparse-checkout', 'set', rel_path],
-                                capture_output=True, text=True, check=False)
-        if sparse.returncode != 0:
-            meta['error'] = f"sparse-checkout failed: {sparse.stderr.strip()[:200]}"
-            return (None, meta)
-
-        version_dir = os.path.join(temp_dir, rel_path)
-        if not os.path.isdir(version_dir):
-            meta['error'] = f"{rel_path} not found at ref '{ref}'"
-            return (None, meta)
-
-        # Earliest commit that touched the minor directory (its GA/initial policy).
-        log = subprocess.run(
-            ['git', '-C', temp_dir, 'log', '--reverse', '--format=%H%x09%cI%x09%s',
-             '--', rel_path],
-            capture_output=True, text=True, check=False)
-        lines = [ln for ln in log.stdout.splitlines() if ln.strip()]
-        if log.returncode != 0 or not lines:
-            meta['error'] = f"no git history for {rel_path}"
-            return (None, meta)
-        first_sha, first_date, first_subject = (lines[0].split('\t', 2) + ['', ''])[:3]
-        first_commit = {'sha': first_sha[:12], 'date': first_date, 'subject': first_subject}
-
-        current_files = [f for f in os.listdir(version_dir) if f.endswith('.json')]
-        added_roles = {}
-        new_roles = []
-        for name in sorted(current_files):
-            with open(os.path.join(version_dir, name)) as f:
-                current_actions = _policy_actions_from_text(f.read())
-            show = subprocess.run(
-                ['git', '-C', temp_dir, 'show', f'{first_sha}:{rel_path}/{name}'],
-                capture_output=True, text=True, check=False)
-            if show.returncode != 0:
-                # File did not exist at the first commit → role added mid-minor.
-                new_roles.append(name)
-                continue
-            initial_actions = _policy_actions_from_text(show.stdout)
-            added = find_missing_actions(current_actions, initial_actions)
-            if added:
-                added_roles[name] = added
-
-        data = {
-            'added_roles': added_roles,
-            'new_roles': new_roles,
-            'first_commit': first_commit,
-            'added_count': sum(len(v) for v in added_roles.values()),
-        }
-        log_success(f"z-stream history for {minor}: {data['added_count']} action(s) added "
-                    f"since {first_commit['sha']} ({first_date[:10]})")
-        return (data, meta)
-    except Exception as e:
-        meta['error'] = f"unexpected error: {e}"
-        return (None, meta)
-    finally:
-        if temp_dir:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-
-
 def compare_upgrade_permissions(policies, target_minor, source_minors=None,
                                 release_required=None):
     """Per-role permission gap for each version that can upgrade to `target_minor`.
@@ -405,9 +189,9 @@ def compare_upgrade_permissions(policies, target_minor, source_minors=None,
     Args:
         policies: {minor: {filename: set(actions)}} from collect_sts_policies().
         target_minor: the upgrade-to minor.
-        source_minors: explicit supported upgrade-from minors to compare (e.g. from
-            the Cincinnati graph). When None, every lower minor present in
-            `policies` is used.
+        source_minors: explicit upgrade-from minors to compare (e.g. just the
+            baseline minor). When None, every lower minor present in `policies`
+            is used.
         release_required: optional set of actions the target release's
             CredentialsRequests declare, used only to annotate each missing action.
 
@@ -542,106 +326,6 @@ def extract_release_required_actions(version, cloud="aws"):
         return actions
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
-
-
-def fetch_deployed_sts_actions(minor_version, ref="master"):
-    """Return (actions_set, meta) for STS policies deployed to `minor_version` clusters.
-
-    Sparse-checks out managed-cluster-config at `ref` and aggregates every IAM
-    ``Allow`` Action across ``resources/sts/{minor_version}/*.json`` — the union
-    of permissions a freshly provisioned cluster's account/operator roles receive
-    at that pin. `ref` may be a branch, tag, or commit SHA.
-
-    Returns:
-        (actions_set, meta) where actions_set is None when the directory is
-        absent or unreachable (caller should SKIP). `meta` always carries
-        ref/path/url/file_count and any error string.
-    """
-    meta = {
-        'ref': ref,
-        'path': f"{STS_RESOURCE_PATH}/{minor_version}",
-        'url': f"{MCC_TREE_BASE_URL}/{ref}/{STS_RESOURCE_PATH}/{minor_version}",
-        'file_count': 0,
-        'error': None,
-    }
-
-    temp_dir = None
-    try:
-        temp_dir = tempfile.mkdtemp(prefix='mcc-roles-')
-
-        # Fast path: shallow clone of a branch/tag ref.
-        clone = subprocess.run(
-            ['git', 'clone', '--filter=blob:none', '--sparse', '--depth', '1',
-             '--branch', ref, MCC_REPO_URL, temp_dir],
-            capture_output=True, text=True, check=False)
-
-        if clone.returncode != 0:
-            # `--branch` does not accept commit SHAs; fall back to a sparse clone
-            # of the default branch, then checkout the requested ref (SHA/branch).
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            temp_dir = tempfile.mkdtemp(prefix='mcc-roles-')
-            clone = subprocess.run(
-                ['git', 'clone', '--filter=blob:none', '--sparse', MCC_REPO_URL, temp_dir],
-                capture_output=True, text=True, check=False)
-            if clone.returncode != 0:
-                meta['error'] = f"git clone failed: {clone.stderr.strip()[:200]}"
-                return (None, meta)
-            checkout = subprocess.run(
-                ['git', '-C', temp_dir, 'checkout', ref],
-                capture_output=True, text=True, check=False)
-            if checkout.returncode != 0:
-                meta['error'] = f"git checkout {ref} failed: {checkout.stderr.strip()[:200]}"
-                return (None, meta)
-
-        sparse = subprocess.run(
-            ['git', '-C', temp_dir, 'sparse-checkout', 'set', STS_RESOURCE_PATH],
-            capture_output=True, text=True, check=False)
-        if sparse.returncode != 0:
-            meta['error'] = f"sparse-checkout failed: {sparse.stderr.strip()[:200]}"
-            return (None, meta)
-
-        version_dir = os.path.join(temp_dir, STS_RESOURCE_PATH, minor_version)
-        if not os.path.isdir(version_dir):
-            meta['error'] = f"directory not found at ref '{ref}': {STS_RESOURCE_PATH}/{minor_version}"
-            return (None, meta)
-
-        actions = set()
-        json_files = [f for f in os.listdir(version_dir) if f.endswith('.json')]
-        for name in json_files:
-            try:
-                with open(os.path.join(version_dir, name)) as f:
-                    policy = json.load(f)
-            except Exception as e:
-                log_warning(f"Failed to parse policy {name}: {e}")
-                continue
-            if not isinstance(policy, dict):
-                continue
-            for stmt in policy.get('Statement', []):
-                if not isinstance(stmt, dict):
-                    continue
-                # Only Allow statements grant permissions.
-                effect = stmt.get('Effect') or stmt.get('effect') or 'Allow'
-                if str(effect).lower() != 'allow':
-                    continue
-                acts = stmt.get('Action') or stmt.get('action', [])
-                if isinstance(acts, str):
-                    acts = [acts]
-                actions.update(a for a in acts if a)
-
-        meta['file_count'] = len(json_files)
-        if not json_files:
-            meta['error'] = f"no policy JSON files at ref '{ref}': {STS_RESOURCE_PATH}/{minor_version}"
-            return (None, meta)
-
-        log_success(f"Collected {len(actions)} granted action(s) from {len(json_files)} policy file(s) "
-                    f"(ref={ref})")
-        return (actions, meta)
-    except Exception as e:
-        meta['error'] = f"unexpected error: {e}"
-        return (None, meta)
-    finally:
-        if temp_dir:
-            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def _granted_matchers(granted):

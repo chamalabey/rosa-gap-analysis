@@ -31,13 +31,14 @@ ref:
   documentation: |-
     Runs gap-account-roles.py (Check #15: Account Role Permission Validation).
     Finds AWS IAM permissions a cluster's account/operator/instance roles would
-    be missing when upgrading to the target OpenShift version. Compares the
-    target version's managed-cluster-config resources/sts/{minor}/ role policies
-    (MCC_REF, default master) against every lower minor a cluster could be
-    upgrading from, per role (wildcard-aware). Flags permissions upgrading
+    be missing when upgrading from the baseline to the target OpenShift version.
+    Per role, diffs the target minor's managed-cluster-config
+    resources/sts/{minor}/ role policy files against the baseline minor's
+    (MCC_REF, default master), wildcard-aware. Flags permissions upgrading
     clusters would lack — the blind spot fresh-role e2e jobs never signal.
     Standard check: a non-zero exit (validation FAIL) fails the step; SKIP
-    (policies not scaffolded / ref unreachable / no lower versions) exits 0.
+    (target/baseline minor not scaffolded, or a same-minor/z-stream comparison)
+    exits 0; a managed-cluster-config fetch failure is an execution error.
     Reads resolved versions from ${SHARED_DIR}/gap-versions.env (or env), writes
     its report into ${SHARED_DIR}/gap-analysis-reports and ${ARTIFACT_DIR}.
     Requires the gap-analysis image (python3 + scripts/gap-*.py).

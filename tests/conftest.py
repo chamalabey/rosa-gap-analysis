@@ -38,3 +38,8 @@ run_workflow = _load_script_module(
     "run_workflow",
     "run-workflow.py",
 )
+
+gap_account_roles = _load_script_module(
+    "gap_account_roles",
+    "gap-account-roles.py",
+)

@@ -79,6 +79,8 @@ Checks (one ref per global gap-analysis check; mapping to `scripts/gap-*.py`):
 | `rosa-gap-analysis-cluster-install` | 11 | gap-cluster-install.py | informational |
 | `rosa-gap-analysis-e2e-validation` | 12 | gap-e2e-validation.py | hybrid (e2e informational; alert-monitoring gate fails job) |
 | `rosa-gap-analysis-upgrade-e2e` | 13 | gap-upgrade-e2e.py | standard |
+| `rosa-gap-analysis-release-notes` | 14 | gap-release-notes-fleet-risk.py | informational |
+| `rosa-gap-analysis-account-roles` | 15 | gap-account-roles.py | standard |
 | `rosa-gap-analysis-feature-gates` | 8 | gap-feature-gates.py | informational (runs **last**) |
 
 > `critical-alerts-diff` is named to avoid colliding with the existing **capture**
@@ -94,8 +96,8 @@ SREs, not by CI):
 
 ## Chain and workflows
 
-- **Chain** `rosa-gap-analysis-checks` — all 11 checks in `gap-all.sh` order
-  (1-7, then 9-13, feature-gates #8 last). Drop it into any workflow's `test`, or
+- **Chain** `rosa-gap-analysis-checks` — all 15 checks in `gap-all.sh` order
+  (1-7, then 9-15, feature-gates #8 last). Drop it into any workflow's `test`, or
   inline the refs to add/remove/reorder.
 
 Two workflows cover the CI gap-analysis modes (both without cluster provisioning).
