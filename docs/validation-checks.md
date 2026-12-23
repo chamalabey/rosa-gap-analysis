@@ -1,6 +1,6 @@
 # Validation Checks
 
-The gap analysis framework performs 14 validation checks across all scripts.
+The gap analysis framework performs 15 validation checks across all scripts.
 
 ## Check Numbering
 
