@@ -54,7 +54,7 @@
         {% elif validation_result == 'FAIL' %}
         <div class="alert error">
             <strong>✗ FAIL</strong> — upgrading from {{ baseline_minor }} → {{ target_minor }} would be
-            missing {{ summary.total_missing }} permission(s) across {{ summary.sources_with_gaps }} role file(s).
+            missing {{ summary.total_missing }} permission(s) across {{ summary.roles_with_gaps }} role file(s).
         </div>
         {% else %}
         <div class="alert info">

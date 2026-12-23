@@ -174,6 +174,7 @@ def _report(result, sources=None, total_missing=0, with_gaps=0):
         "ref": "master", "timestamp": "2026-12-09T00:00:00",
         "validation_result": result,
         "summary": {"source_count": len(sources), "sources_with_gaps": with_gaps,
+                    "roles_with_gaps": sum(len(s.get("missing_roles", {})) for s in sources),
                     "total_missing": total_missing,
                     "differences_count": total_missing,
                     "release_required": total_missing, "policy_only": 0,
@@ -231,6 +232,23 @@ def test_full_gap_fail_banner_has_no_zero_missing():
     assert "elasticloadbalancing:DescribeTargetGroupAttributes" in banner
     assert "0 missing" not in banner
     assert "would be missing 1 permission" in banner
+    assert "across 1 role file(s)" in banner  # roles_with_gaps, not sources_with_gaps
+    assert "z-stream (ref" not in html  # the removed z-stream scorecard cell is gone
+
+
+def test_full_gap_error_scorecard_not_pass():
+    # An execution error must render ERROR in the scorecard, never PASS.
+    data = {
+        "type": "Full Gap Analysis",
+        "baseline": "4.21.44", "target": "4.22.0-rc.5",
+        "account_roles": {**_report("ERROR"),
+                          "error_message": "git clone failed: fatal"},
+    }
+    html = generate_html_report(data)
+    row = html.split("CHECK #15:")[1].split("</tr>")[0]
+    assert "ERROR" in row
+    assert "PASS" not in row
+    assert "git clone failed" in row
 
 
 # --- gap-account-roles.py exit behavior ----------------------------------------

@@ -849,6 +849,8 @@
                         <td>
                             {% if account_roles.validation_result == 'FAIL' %}
                             <span class="removed">❌ FAIL</span>
+                            {% elif account_roles.validation_result == 'ERROR' %}
+                            <span class="removed">❌ ERROR</span>
                             {% elif account_roles.validation_result == 'SKIP' %}
                             <span class="changed">ℹ SKIP</span>
                             {% else %}
@@ -858,12 +860,12 @@
                         <td style="text-align: center;">-</td>
                         <td style="text-align: center;">{{ account_roles.summary.differences_count or 0 }}</td>
                         <td>
-                            {% if account_roles.validation_result == 'SKIP' %}
+                            {% if account_roles.validation_result in ['SKIP', 'ERROR'] %}
                             {{ account_roles.error_message or account_roles.note or 'STS policies unavailable' }}
                             {% else %}
-                            {{ account_roles.summary.total_missing or 0 }} cross-minor (across
-                            {{ account_roles.summary.sources_with_gaps or 0 }} of {{ account_roles.summary.source_count or 0 }} version(s)),
-                            {{ account_roles.summary.zstream_added or 0 }} z-stream (ref {{ account_roles.ref }})
+                            {{ account_roles.summary.total_missing or 0 }} permission(s) across
+                            {{ account_roles.summary.roles_with_gaps or 0 }} role file(s)
+                            ({{ account_roles.baseline_minor }} → {{ account_roles.target_minor }}, ref {{ account_roles.ref }})
                             {% endif %}
                         </td>
                     </tr>
@@ -2231,7 +2233,7 @@
             </div>
             {% elif account_roles.validation_result == 'FAIL' %}
             <div style="background-color: #f8d7da; border-left: 4px solid #721c24; padding: 15px; margin: 20px 0; border-radius: 5px;">
-                <strong>Failed:</strong> upgrading from {{ account_roles.baseline_minor }} → {{ account_roles.target_minor }} would be missing {{ account_roles.summary.total_missing or 0 }} permission(s) across {{ account_roles.summary.sources_with_gaps or 0 }} role file(s).
+                <strong>Failed:</strong> upgrading from {{ account_roles.baseline_minor }} → {{ account_roles.target_minor }} would be missing {{ account_roles.summary.total_missing or 0 }} permission(s) across {{ account_roles.summary.roles_with_gaps or 0 }} role file(s).
             </div>
             {% else %}
             <div style="background-color: #e8f5e9; border-left: 4px solid #155724; padding: 15px; margin: 20px 0; border-radius: 5px;">

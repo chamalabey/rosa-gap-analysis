@@ -218,12 +218,14 @@ Exit Codes:
 
     total_missing = sum(s['missing_count'] for s in sources)
     sources_with_gaps = sum(1 for s in sources if s['missing_count'] > 0)
+    roles_with_gaps = sum(len(s['missing_roles']) for s in sources)
     release_required_total = sum(s.get('release_required_count', 0) for s in sources)
     policy_only_total = sum(s.get('policy_only_count', 0) for s in sources)
 
     summary = {
         'source_count': len(sources),
         'sources_with_gaps': sources_with_gaps,
+        'roles_with_gaps': roles_with_gaps,
         'total_missing': total_missing,
         'differences_count': total_missing,
         'release_required': release_required_total,
@@ -263,7 +265,7 @@ Exit Codes:
         log_error(f"  Review policies at: {source_meta['url']}")
         status_message = format_failure_message(
             f"{total_missing} missing permission(s) upgrading {baseline_minor} → {target_minor} "
-            f"across {sources_with_gaps} role file(s)",
+            f"across {roles_with_gaps} role file(s)",
             failure_errors)
         status_details = build_status_details(
             status_message, failure_errors, differences_count=total_missing,
